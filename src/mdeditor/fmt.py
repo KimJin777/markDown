@@ -194,18 +194,19 @@ def set_align(text: str, s: int, e: int, align: str) -> Edit:
 
 
 def image_link(image: str, doc_dir: str | None) -> str:
-    """그림 넣기: 문서 폴더 기준 상대 경로(같은 드라이브일 때), 아니면 file:/// 주소로 ![이름](경로)."""
+    """그림 넣기: 문서 폴더 기준 상대 경로(같은 드라이브일 때), 아니면 C:/... 절대 경로로 ![이름](경로).
+    (뷰어는 C:/... 경로를 file 주소로 바꿔 보여 준다. 한글이 %EA..로 바뀌지 않아 원본에서 읽기 쉽다)"""
     import os
-    from pathlib import Path
 
     path = None
     if doc_dir:
         try:
-            path = os.path.relpath(image, doc_dir).replace("\\", "/")
+            path = os.path.relpath(image, doc_dir)
         except ValueError:  # 드라이브가 다르면 상대 경로를 만들 수 없다
             path = None
-    if path is None:  # 절대 경로는 file:/// 주소로(그냥 D:/...는 브라우저가 'd:' 주소로 오해)
-        path = Path(image).as_uri()
+    if path is None:
+        path = os.path.abspath(image)
+    path = path.replace("\\", "/")
     name = os.path.splitext(os.path.basename(image))[0].replace("[", "").replace("]", "")
     target = f"<{path}>" if any(c in path for c in " ()") else path  # 빈칸·괄호가 든 경로는 <...>로 감싼다
     return f"![{name}]({target})"
@@ -315,3 +316,13 @@ def image_target(md_image: str) -> str:
         return m.group(1) if m.group(1) is not None else m.group(2)
     m = re.search(r'src\s*=\s*["\']([^"\']*)["\']', md_image, re.I)
     return m.group(1) if m else ""
+
+
+def insert_block(text: str, s: int, e: int, new: str) -> Edit:
+    """그림처럼 한 덩어리로 들어갈 글: 앞뒤에 다른 글이 붙어 있으면 빈 줄로 띄워 자기 문단에 넣는다."""
+    before, after = text[:s], text[e:]
+    lead = "" if not before or before.endswith("\n\n") else ("\n" if before.endswith("\n") else "\n\n")
+    trail = "" if not after or after.startswith("\n\n") else ("\n" if after.startswith("\n") else "\n\n")
+    block = lead + new + trail
+    end = s + len(lead) + len(new)
+    return s, e, block, end, end

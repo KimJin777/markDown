@@ -65,7 +65,7 @@ from PySide6.QtWidgets import (
 
 from mdeditor import __version__
 from mdeditor.fmt import (
-    blank, find_all, image_link, image_target, insert_text, remove_image, viewer_edit, locate_in_source, next_match, py_to_q, q_to_py, set_align, set_color, set_heading,
+    blank, find_all, image_link, image_target, insert_block, insert_text, remove_image, viewer_edit, locate_in_source, next_match, py_to_q, q_to_py, set_align, set_color, set_heading,
     set_size, toggle_wrap,
 )
 from mdeditor import autosave, changelog, fileassoc, hwp2md, icons, office2md, pdf2md, shortcut, single, symbols, update
@@ -2551,9 +2551,10 @@ class MainWindow(QMainWindow):
             return
         base = str(doc.path.parent) if doc.path else None
         links = [image_link(str(Path(f)), base) for f in files]
-        self.insert("\n\n".join(links))
+        block = "\n\n".join(links)  # 그림마다 자기 문단 — 앞뒤 글과도 빈 줄로 띄운다(붙으면 링크 글자로 보일 수 있음)
+        self.apply_format(lambda t, s, e: insert_block(t, s, e, block))
         if doc.path is None:
-            self.statusBar().showMessage("새 문서라 그림을 전체 경로로 넣었습니다 — 저장한 뒤 넣으면 상대 경로로 들어갑니다.", 6000)
+            self.statusBar().showMessage("새 문서라 그림을 전체 경로(C:/...)로 넣었습니다 — 저장한 뒤 넣으면 상대 경로로 들어갑니다.", 6000)
 
     # ---------- 바뀐 곳 목록 ----------
     def show_change_list(self) -> None:

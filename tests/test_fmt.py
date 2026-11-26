@@ -117,8 +117,30 @@ def test_image_link():
 
     assert image_link(r"C:\docs\img\a b.png", r"C:\docs") == "![a b](<img/a b.png>)"
     assert image_link(r"C:\docs\pic.jpg", r"C:\docs") == "![pic](pic.jpg)"
-    assert image_link(r"D:\x\pic.jpg", r"C:\docs") == "![pic](file:///D:/x/pic.jpg)"
-    assert image_link(r"D:\x\p q.jpg", None) == "![p q](file:///D:/x/p%20q.jpg)"
+    assert image_link(r"D:\x\pic.jpg", r"C:\docs") == "![pic](D:/x/pic.jpg)"
+    assert image_link(r"D:\x\p q.jpg", None) == "![p q](<D:/x/p q.jpg>)"
+
+
+def test_insert_block_own_paragraph():
+    from mdeditor.fmt import insert_block
+
+    t = "앞글뒤글"
+    s, e, new, a, b = insert_block(t, 2, 2, "![g](g.png)")
+    assert t[:s] + new + t[e:] == "앞글\n\n![g](g.png)\n\n뒤글"
+    t2 = "![a](a.png)"
+    s, e, new, a, b = insert_block(t2, len(t2), len(t2), "![b](b.png)")  # 끝에 이어 넣어도 붙지 않는다
+    assert t2[:s] + new + t2[e:] == "![a](a.png)\n\n![b](b.png)"
+    assert insert_block("", 0, 0, "x")[2] == "x"
+
+
+def test_render_shows_file_and_drive_images():
+    from mdeditor.render import render_body
+
+    h = render_body("![a](file:///C:/dev/x%EA%B6%8C.png)")
+    assert '<img src="file:///C:/dev/x%EA%B6%8C.png"' in h
+    h = render_body("![b](<C:/dev/가 나.png>)")
+    assert 'src="file:///C:/dev/' in h
+    assert "<img" not in render_body("![c](javascript:alert(1))")
 
 
 def _apply(text, start, nxt, md0, md1):

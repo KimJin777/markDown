@@ -19,6 +19,7 @@ from pygments.lexers import get_lexer_by_name
 from pygments.util import ClassNotFound
 
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+_DRIVE = re.compile(r"^[a-zA-Z]:[\\/]")  # Windows 드라이브 경로
 MERMAID_JS = Path(__file__).with_name("vendor") / "mermaid.tiny.js"
 
 
@@ -36,7 +37,21 @@ def _make_md() -> MarkdownIt:
     md = MarkdownIt("commonmark", {"html": True, "highlight": _highlight})
     md.enable(["table", "strikethrough"])
     md.use(tasklists_plugin)
+    md.validateLink = _validate_link
     return md
+
+
+_BAD_LINK = re.compile(r"^\s*(javascript|vbscript):", re.I)
+_DATA_LINK = re.compile(r"^\s*data:", re.I)
+_DATA_IMAGE = re.compile(r"^\s*data:image/(gif|png|jpeg|webp);", re.I)
+
+
+def _validate_link(url: str) -> bool:
+    """markdown-it 기본값은 file: 주소를 막아 내 PC 그림(file:///C:/...)이 안 보인다. 이 프로그램은 내 파일을 보는 편집기이므로
+    file:은 허용하고, 스크립트(javascript:·vbscript:)와 그림이 아닌 data:만 막는다."""
+    if _BAD_LINK.match(url):
+        return False
+    return not _DATA_LINK.match(url) or bool(_DATA_IMAGE.match(url))
 
 
 _MD = _make_md()
@@ -44,6 +59,8 @@ _MD = _make_md()
 
 def _absolute(src: str, base_dir: Path | None) -> str:
     """상대 경로 이미지·링크를 파일 위치 기준 file:// 주소로 바꾼다(인쇄 때 여러 파일을 합치므로)."""
+    if src and _DRIVE.match(src):  # C:/... 같은 절대 경로(그대로 두면 브라우저가 'c:' 주소로 오해한다)
+        return Path(unquote(src)).as_uri()
     if base_dir is None or not src or src.startswith("#") or _URL_SCHEME.match(src):
         return src
     path, frag = (src.split("#", 1) + [""])[:2]
