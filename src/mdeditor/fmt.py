@@ -209,3 +209,73 @@ def image_link(image: str, doc_dir: str | None) -> str:
     name = os.path.splitext(os.path.basename(image))[0].replace("[", "").replace("]", "")
     target = f"<{path}>" if any(c in path for c in " ()") else path  # 빈칸·괄호가 든 경로는 <...>로 감싼다
     return f"![{name}]({target})"
+
+
+def _patch_core(core: str, md0: str, md1: str) -> str | None:
+    """원본 블록(core)에 뷰어에서 바뀐 부분만 끼워 넣는다. md0 = 고치기 전 뷰어를 마크다운으로 옮긴 것, md1 = 고친 뒤.
+    바뀐 가운데 토막을 앞뒤 문맥과 함께 원본에서 한 곳만 찾으면 그 자리만 바꾼다(원본의 표기·줄 모양 유지). 못 찾으면 None."""
+    n0, n1 = len(md0), len(md1)
+    p = 0
+    while p < min(n0, n1) and md0[p] == md1[p]:
+        p += 1
+    s = 0
+    while s < min(n0, n1) - p and md0[n0 - 1 - s] == md1[n1 - 1 - s]:
+        s += 1
+    old_mid, new_mid = md0[p : n0 - s], md1[p : n1 - s]
+    for k in (24, 12, 6, 3):  # 문맥이 너무 짧으면 엉뚱한 자리와 맞을 수 있어 3글자 아래로는 내리지 않는다(블록 끝은 있는 만큼)
+        left, right = md0[max(0, p - k) : p], md0[n0 - s : n0 - s + k]
+        needle = left + old_mid + right
+        if needle and core.count(needle) == 1:
+            i = core.index(needle) + len(left)
+            return core[:i] + new_mid + core[i + len(old_mid) :]
+    # 문맥이 원본 표기와 달라 못 찾음(예: 원본 '* 목록' ↔ 뷰어 '- 목록'): 두 글을 글자 단위로 맞대어 바뀐 자리를 옮긴다
+    import difflib
+
+    sm = difflib.SequenceMatcher(None, md0, core, autojunk=False)
+    if sm.ratio() < 0.6:  # 너무 다르면 엉뚱한 곳에 넣을 수 있다
+        return None
+    blocks = [b for b in sm.get_matching_blocks() if b.size]
+
+    def to_core(i: int, prefer_end: bool) -> int | None:
+        for a, b, size in blocks:
+            if a < i < a + size or (a == i and not prefer_end) or (a + size == i and prefer_end):
+                return b + (i - a)
+        for a, b, size in blocks:  # 블록 경계(반대쪽)라도
+            if a == i:
+                return b
+            if a + size == i:
+                return b + size
+        return None
+
+    cs, ce = to_core(p, prefer_end=True), to_core(n0 - s, prefer_end=False)
+    if cs is None or ce is None or cs > ce:
+        return None
+    if old_mid and core[cs:ce] != old_mid:  # 바꿀 토막이 원본과 글자까지 같을 때만
+        return None
+    return core[:cs] + new_mid + core[ce:]
+
+
+def viewer_edit(text: str, start: int, nxt: int, md0: str, md1: str) -> tuple[int, int, str, int]:
+    """뷰어에서 고친 블록을 원본에 반영할 자리. start~nxt(다음 블록 시작 줄, -1이면 끝) 줄을 바꾼다.
+    돌려주는 것: (바꿀 시작 글자 위치, 끝 위치, 새 글, 늘어난 줄 수)."""
+    lines = text.split("\n")
+    total = len(lines)
+    nxt = total if nxt < 0 or nxt > total else nxt
+    start = max(0, min(start, nxt))
+    s_char = sum(len(ln) + 1 for ln in lines[:start])
+    e_char = len(text) if nxt >= total else sum(len(ln) + 1 for ln in lines[:nxt])
+    segment = text[s_char:e_char]
+    core = segment.rstrip("\n")
+    tail = segment[len(core) :]
+    if md0 == md1:
+        return s_char, s_char, "", 0
+    if core == md0:
+        new_core = md1
+    else:
+        new_core = _patch_core(core, md0, md1)
+        if new_core is None:  # 원본 표기와 너무 달라 자리를 못 찾음 → 이 블록만 뷰어 내용으로 다시 쓴다
+            new_core = md1
+    if nxt < total and tail == "\n" and new_core:  # 새 문단이 다음 블록과 붙어 한 문단이 되지 않게
+        tail = "\n\n"
+    repl = new_core + tail
+    return s_char, e_char, repl, repl.count("\n") - segment.count("\n")

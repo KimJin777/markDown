@@ -119,3 +119,52 @@ def test_image_link():
     assert image_link(r"C:\docs\pic.jpg", r"C:\docs") == "![pic](pic.jpg)"
     assert image_link(r"D:\x\pic.jpg", r"C:\docs") == "![pic](file:///D:/x/pic.jpg)"
     assert image_link(r"D:\x\p q.jpg", None) == "![p q](file:///D:/x/p%20q.jpg)"
+
+
+def _apply(text, start, nxt, md0, md1):
+    from mdeditor.fmt import viewer_edit
+
+    s, e, repl, delta = viewer_edit(text, start, nxt, md0, md1)
+    new = text[:s] + repl + text[e:]
+    return new, delta
+
+
+def test_viewer_edit_plain_text_keeps_rest():
+    t = "# 제목\n\n첫 문단 글\n\n둘째 문단\n"
+    new, delta = _apply(t, 2, 4, "첫 문단 글", "첫 문단 고친 글")
+    assert new == "# 제목\n\n첫 문단 고친 글\n\n둘째 문단\n" and delta == 0
+
+
+def test_viewer_edit_keeps_source_markers():
+    # 원본은 __굵게__·줄바꿈 문단 — 뷰어를 옮긴 md0는 **굵게**로 다르지만, 고친 곳만 끼워 넣어 원본 표기를 지킨다
+    t = "앞 __굵게__ 글\n이어지는 줄 끝\n\n다음\n"
+    new, _ = _apply(t, 0, 3, "앞 **굵게** 글\n이어지는 줄 끝", "앞 **굵게** 글\n이어지는 줄 끝!")
+    assert new == "앞 __굵게__ 글\n이어지는 줄 끝!\n\n다음\n"
+
+
+def test_viewer_edit_new_paragraph_and_last_block():
+    t = "## 머리\n다음 문단"
+    new, delta = _apply(t, 0, 1, "## 머리", "## 머리\n\n새 문단")
+    assert new == "## 머리\n\n새 문단\n\n다음 문단" and delta == 3
+    new, delta = _apply("a\n\nb", 2, -1, "b", "b 고침")
+    assert new == "a\n\nb 고침" and delta == 0
+
+
+def test_viewer_edit_fallback_rewrites_block():
+    t = "* 하나\n* 둘\n\n끝\n"
+    new, _ = _apply(t, 0, 3, "- 가\n- 나", "- 가\n- 나\n- 다")  # 원본에서 자리를 못 찾으면 이 블록만 다시 씀
+    assert new == "- 가\n- 나\n- 다\n\n끝\n"
+
+
+def test_viewer_edit_delete_block():
+    t = "a\n\nb\n\nc\n"
+    new, delta = _apply(t, 2, 4, "b", "")
+    assert new == "a\n\n\n\nc\n" or new == "a\n\nc\n"
+
+
+def test_viewer_edit_keeps_star_list_markers():
+    t = "* 하나\n* 둘\n\n끝\n"
+    new, _ = _apply(t, 0, 3, "- 하나\n- 둘", "- 하나\n- 둘셋")
+    assert new == "* 하나\n* 둘셋\n\n끝\n"
+    new, _ = _apply(t, 0, 3, "- 하나\n- 둘", "- 하나 고침\n- 둘")
+    assert new == "* 하나 고침\n* 둘\n\n끝\n"

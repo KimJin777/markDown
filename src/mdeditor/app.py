@@ -64,7 +64,7 @@ from PySide6.QtWidgets import (
 
 from mdeditor import __version__
 from mdeditor.fmt import (
-    blank, find_all, image_link, insert_text, locate_in_source, next_match, py_to_q, q_to_py, set_align, set_color, set_heading,
+    blank, find_all, image_link, insert_text, viewer_edit, locate_in_source, next_match, py_to_q, q_to_py, set_align, set_color, set_heading,
     set_size, toggle_wrap,
 )
 from mdeditor import autosave, changelog, fileassoc, hwp2md, icons, office2md, pdf2md, shortcut, single, symbols, update
@@ -83,7 +83,8 @@ ICON = Path(__file__).with_name("icon.ico")
 SORT_MODES = [("added", "올린 순서"), ("name", "이름"), ("kind", "종류(확장자)"), ("folder", "폴더(경로)"), ("mtime", "고친 시각(최근 먼저)")]
 
 # 뷰어 껍데기 페이지: 본문만 갈아 끼워 깜박임·스크롤 튐을 막는다
-PREVIEW_JS = """
+# 원시 문자열(r): 안의 자바스크립트 역슬래시 이스케이프를 파이썬이 바꾸지 않게
+PREVIEW_JS = r"""
 <style>
 #toc { display: none; position: fixed; top: 0; left: 0; bottom: 0; width: 240px; overflow-y: auto;
        padding: 14px 10px 30px 14px; box-sizing: border-box; background: #f6f8fa; border-right: 4px solid #d0d7de;
@@ -98,6 +99,10 @@ PREVIEW_JS = """
 body.toc-on #toc { display: block; }
 body.toc-on #content { margin-left: 250px; }
 #content img { cursor: zoom-in; }
+body.edit-on #content { outline: none; caret-color: #0969da; }
+body.edit-on #content img { cursor: default; }
+body.edit-on #content > *:not(.a4-line):not(.a4-title):hover { box-shadow: -10px 0 0 #fff, -12px 0 0 #d0d7de; }
+body.edit-on #content pre.mermaid { opacity: .85; cursor: not-allowed; }
 #content .md-changed { color: #0550ae; background: #ddf4ff; box-shadow: -8px 0 0 #ddf4ff, -11px 0 0 #0969da; }
 #content .md-changed .md-changed { box-shadow: none; }
 /* A4 쪽 선: 본문 폭을 인쇄 폭(A4 − 좌우 여백)으로 맞추고 여백은 흰 테두리로, 쪽이 끝나는 곳에 점선 */
@@ -144,12 +149,13 @@ function setContent(html, lines, changed, y) {
   if (y !== null && y !== undefined) window.scrollTo(0, y);  // 다른 문서로 옮겨 왔으면 그 문서에서 읽던 위치(처음이면 맨 위)
   renderMermaid();
   if (slidesOn()) { slides = contentImages(); if (slides.length) showSlide(Math.min(si, slides.length - 1)); else closeSlides(); }
-  guideH = -1; drawGuide();
+  guideH = -1; drawGuide(); applyEditable();
 }
 let mermaidRound = 0;
 async function renderMermaid() {
   const round = ++mermaidRound;
   const nodes = document.querySelectorAll('#content .mermaid');
+  nodes.forEach(n => { if (n.dataset.src === undefined) n.dataset.src = n.textContent.replace(/\n$/, ''); });
   if (!nodes.length || typeof mermaid === 'undefined') return;
   try { await mermaid.run({nodes: nodes, suppressErrors: true}); }
   catch (e) { console.error(e); }
@@ -220,6 +226,7 @@ S.addEventListener('wheel', e => {
   showSlide(si + (e.deltaY > 0 ? 1 : -1));
 }, { passive: false });
 document.addEventListener('click', e => {
+  if (editOn) return;  // 뷰어 편집 중에는 그림을 눌러도 슬라이드를 열지 않는다
   const im = e.target.closest && e.target.closest('#content img');
   if (!im) return;
   e.preventDefault();  // 그림에 걸린 링크로 가지 않는다
@@ -313,6 +320,198 @@ window.addEventListener('scroll', () => {
   yPending = true;
   setTimeout(() => { yPending = false; console.log('__mdy__ ' + window.scrollY); }, 150);
 });
+
+// ---------- 뷰어에서 편집: 고친 블록만 마크다운으로 옮겨 원본에 보낸다 ----------
+// 블록 = data-line(원본 시작 줄)이 붙은 #content 바로 아래 요소 + 그 뒤에 새로 생긴(줄 번호 없는) 요소들.
+// 고치기 직전(beforeinput) 그 블록을 마크다운으로 옮겨 두고(md0), 잠시 뒤 고친 모습(md1)과 함께 보낸다.
+// 원본은 md0→md1에서 바뀐 곳만 끼워 넣는다(원본 표기 유지). 원본이 반영하고 줄 수가 바뀌면 editApplied가 뒤 블록 번호를 민다.
+let editOn = false;
+const C = () => document.getElementById('content');
+function applyEditable() {
+  const c = C();
+  c.contentEditable = editOn ? 'true' : 'false';
+  c.querySelectorAll('pre.mermaid, .a4-line, .a4-title').forEach(e => e.contentEditable = 'false');
+  document.body.classList.toggle('edit-on', editOn);
+}
+function setEditable(on) { editOn = !!on; applyEditable(); if (!editOn) { pendingEdits.clear(); clearTimeout(editTimer); } }
+const MD_ESC = /([\\`*_\[\]<])/g;
+const escText = t => t.replace(/\u00a0/g, ' ').replace(MD_ESC, '\\$1');
+const mdUrl = u => (/[\s()]/.test(u) ? '<' + u + '>' : u);
+function inl(node) { let o = ''; node.childNodes.forEach(n => { o += inlNode(n); }); return o; }
+function inlNode(n) {
+  if (n.nodeType === 3) return escText(n.nodeValue);
+  if (n.nodeType !== 1) return '';
+  const t = n.tagName.toLowerCase();
+  if (t === 'code') return '`' + n.textContent + '`';
+  if (t === 'img') return '![' + (n.getAttribute('alt') || '') + '](' + mdUrl(n.dataset.mdSrc ?? n.getAttribute('src') ?? '') + ')';
+  if (t === 'br') return '  \n';
+  if (t === 'input') return n.type === 'checkbox' ? (n.checked ? '[x] ' : '[ ] ') : '';
+  const c = inl(n);
+  switch (t) {
+    case 'strong': case 'b': return c.trim() ? '**' + c + '**' : c;
+    case 'em': case 'i': return c.trim() ? '*' + c + '*' : c;
+    case 'u': return '<u>' + c + '</u>';
+    case 's': case 'del': case 'strike': return c.trim() ? '~~' + c + '~~' : c;
+    case 'a': return '[' + c + '](' + mdUrl(n.dataset.mdHref ?? n.getAttribute('href') ?? '') + ')';
+    case 'span': return n.getAttribute('style') ? '<span style="' + n.getAttribute('style') + '">' + c + '</span>' : c;
+    case 'sup': case 'sub': case 'mark': case 'kbd': return '<' + t + '>' + c + '</' + t + '>';
+    case 'div': case 'p': return c + '\n';
+    default: return c;
+  }
+}
+function listMd(el, indent) {
+  const ordered = el.tagName === 'OL';
+  let n = +(el.getAttribute('start') || 1);
+  const out = [];
+  for (const li of el.children) {
+    if (li.tagName !== 'LI') continue;
+    const marker = ordered ? (n++) + '. ' : '- ', sub = indent + ' '.repeat(marker.length);
+    let head = '';
+    const subs = [];
+    li.childNodes.forEach(c => {
+      if (c.nodeType === 1 && (c.tagName === 'UL' || c.tagName === 'OL')) subs.push(listMd(c, sub));
+      else if (c.nodeType === 1 && c.tagName === 'P') head += (head ? '\n\n' : '') + inl(c).trim();
+      else head += inlNode(c);
+    });
+    out.push(indent + marker + head.trim().replace(/\n/g, '\n' + sub));
+    out.push(...subs);
+  }
+  return out.join('\n');
+}
+function tableMd(t) {
+  const rows = Array.from(t.rows).map(r => Array.from(r.cells).map(c => inl(c).trim().replace(/ *\n/g, '<br>').replace(/\|/g, '\\|')));
+  if (!rows.length) return '';
+  const w = Math.max(...rows.map(r => r.length));
+  rows.forEach(r => { while (r.length < w) r.push(''); });
+  const al = Array.from(t.rows[0].cells).map(c => c.style.textAlign || c.getAttribute('align') || '');
+  while (al.length < w) al.push('');
+  const sep = al.map(a => a === 'center' ? ':---:' : a === 'right' ? '---:' : a === 'left' ? ':---' : '---');
+  const line = r => '| ' + r.join(' | ') + ' |';
+  return [line(rows[0]), line(sep), ...rows.slice(1).map(line)].join('\n');
+}
+function blockMd(el) {
+  const t = el.tagName.toLowerCase();
+  if (/^h[1-6]$/.test(t)) { const x = inl(el).trim(); return x ? '#'.repeat(+t[1]) + ' ' + x : ''; }
+  if (t === 'p') return inl(el).trim();
+  if (t === 'ul' || t === 'ol') return listMd(el, '');
+  if (t === 'blockquote') return blocksMd(Array.from(el.children)).split('\n').map(l => l ? '> ' + l : '>').join('\n');
+  if (t === 'pre') {
+    if (el.classList.contains('mermaid')) return '```mermaid\n' + (el.dataset.src || '') + '\n```';
+    const code = el.querySelector('code'), m = code && code.className.match(/language-(\S+)/);
+    return '```' + (m ? m[1] : '') + '\n' + (code || el).textContent.replace(/\n$/, '') + '\n```';
+  }
+  if (t === 'table') return tableMd(el);
+  if (t === 'hr') return '---';
+  if (t === 'div' && el.getAttribute('align')) return '<div align="' + el.getAttribute('align') + '">\n\n' + blocksMd(Array.from(el.children)) + '\n\n</div>';
+  if (t === 'div' || t === 'span' || t === 'br') return inl(el).trim();  // 줄을 바꾸면 크롬이 만드는 요소
+  return el.outerHTML;
+}
+function blocksMd(els) { return els.map(blockMd).filter(x => x).join('\n\n'); }
+const tops = () => Array.from(C().children).filter(e => !e.classList.contains('a4-line') && !e.classList.contains('a4-title'));
+const hasLine = e => e && e.dataset && e.dataset.line !== undefined;
+function topOf(node) {
+  const c = C();
+  let el = node && (node.nodeType === 1 ? node : node.parentElement);
+  while (el && el.parentElement !== c) el = el.parentElement;
+  return el && el !== c ? el : null;
+}
+// 선택(또는 커서)이 걸친 블록들: {start, next, prev(앞 블록 요소), els}
+function editRange() {
+  const sel = window.getSelection(), ts = tops();
+  if (!sel || !sel.rangeCount || !ts.length) return null;
+  let a = ts.indexOf(topOf(sel.anchorNode)), b = ts.indexOf(topOf(sel.focusNode));
+  if (a < 0 && b < 0) return null;
+  if (a < 0) a = b; if (b < 0) b = a;
+  let h = Math.min(a, b), e = Math.max(a, b) + 1;
+  while (h > 0 && !hasLine(ts[h])) h--;
+  while (e < ts.length && !hasLine(ts[e])) e++;
+  return { start: hasLine(ts[h]) ? +ts[h].dataset.line : 0, next: e < ts.length ? +ts[e].dataset.line : -1,
+           prev: h > 0 ? ts[h - 1] : null, els: ts.slice(h, e) };
+}
+// prev 다음부터 줄 번호가 next인 블록 앞까지(머리 블록이 지워졌어도 그 자리를 찾는다)
+function regionEls(prev, next) {
+  const ts = tops(), out = [];
+  let i = prev ? ts.indexOf(prev) + 1 : 0;
+  if (prev && i === 0) return null;  // 앞 블록마저 사라졌다
+  for (; i < ts.length; i++) {
+    if (next >= 0 && hasLine(ts[i]) && +ts[i].dataset.line >= next) break;
+    out.push(ts[i]);
+  }
+  return out;
+}
+const pendingEdits = new Map();  // start → {start, next, prev, md0}
+let editTimer = null, awaiting = false;
+// 고치기 직전 모습을 잡아 둔다. 보통은 beforeinput에서, beforeinput이 없는 입력(붙여 넣기·일부 입력기)은
+// 커서가 블록에 들어올 때(selectionchange) 잡아 둔 모습(lastSnap)을 쓴다.
+let lastSnap = null;
+function snap() {
+  const r = editRange();
+  if (!r) return;
+  const old = pendingEdits.get(r.start);
+  if (old) { old.next = r.next < 0 || old.next < 0 ? -1 : Math.max(old.next, r.next); return; }
+  pendingEdits.set(r.start, { start: r.start, next: r.next, prev: r.prev, md0: blocksMd(r.els) });
+}
+document.addEventListener('beforeinput', () => { if (editOn) snap(); }, true);
+document.addEventListener('selectionchange', () => {
+  if (!editOn) return;
+  const r = editRange();
+  if (!r || pendingEdits.has(r.start) || (lastSnap && lastSnap.start === r.start && lastSnap.next === r.next)) return;
+  lastSnap = { start: r.start, next: r.next, prev: r.prev, md0: blocksMd(r.els) };
+});
+function scheduleFlush() { clearTimeout(editTimer); editTimer = setTimeout(flushEdits, 300); }
+document.addEventListener('input', () => {
+  if (!editOn) return;
+  const r = editRange();
+  if (r && !pendingEdits.has(r.start) && lastSnap && lastSnap.start === r.start) pendingEdits.set(r.start, lastSnap);
+  lastSnap = null;
+  scheduleFlush();
+}, true);
+// 할 일 목록 체크 칸: 편집 상태(contenteditable)에서는 브라우저가 체크 칸을 눌러도 바꾸지 않아 직접 바꾼다
+const isBox = t => editOn && t && t.tagName === 'INPUT' && t.type === 'checkbox';
+document.addEventListener('mousedown', e => {
+  if (!isBox(e.target)) return;
+  e.preventDefault();
+  const el = topOf(e.target), ts = tops(), i = ts.indexOf(el);
+  if (i < 0) return;
+  let h = i; while (h > 0 && !hasLine(ts[h])) h--;
+  let k = i + 1; while (k < ts.length && !hasLine(ts[k])) k++;
+  const start = hasLine(ts[h]) ? +ts[h].dataset.line : 0;
+  if (!pendingEdits.has(start))
+    pendingEdits.set(start, { start, next: k < ts.length ? +ts[k].dataset.line : -1, prev: h > 0 ? ts[h - 1] : null, md0: blocksMd(ts.slice(h, k)) });
+  e.target.checked = !e.target.checked;
+  scheduleFlush();
+}, true);
+document.addEventListener('click', e => { if (isBox(e.target)) e.preventDefault(); }, true);  // 브라우저 기본 토글은 막는다(mousedown에서 바꿈)
+document.addEventListener('paste', e => {  // 붙여 넣기는 글자만(다른 곳의 서식이 원본을 어지럽히지 않게)
+  if (!editOn) return;
+  e.preventDefault();
+  snap();
+  document.execCommand('insertText', false, (e.clipboardData || window.clipboardData).getData('text/plain'));
+}, true);
+function flushEdits() {
+  if (awaiting) { scheduleFlush(); return; }  // 앞 수정의 줄 번호 반영을 기다린다
+  const first = pendingEdits.values().next().value;
+  if (!first) return;
+  pendingEdits.delete(first.start);
+  const els = regionEls(first.prev, first.next);
+  if (els === null) { console.log('__mdeditlost__'); return; }
+  const md1 = blocksMd(els);
+  if (md1 === first.md0) { if (pendingEdits.size) scheduleFlush(); return; }
+  awaiting = true;
+  console.log('__mdedit__ ' + JSON.stringify({ start: first.start, next: first.next, md0: first.md0, md1 }));
+}
+// 원본이 반영됨: next 줄부터 뒤 블록 번호를 delta만큼 민다
+function editApplied(start, next, delta) {
+  awaiting = false;
+  lastSnap = null;  // 줄 번호가 밀렸을 수 있다
+  if (delta && next >= 0) {
+    C().querySelectorAll('[data-line]').forEach(e => { const n = +e.dataset.line; if (n >= next) e.dataset.line = n + delta; });
+    for (const p of pendingEdits.values()) { if (p.next >= next) p.next += delta; if (p.start >= next) p.start += delta; }
+    const re = new Map(); for (const p of pendingEdits.values()) re.set(p.start, p); pendingEdits.clear(); re.forEach((v, k) => pendingEdits.set(k, v));
+  }
+  totalLines += delta;
+  if (pendingEdits.size) scheduleFlush();
+}
 let pending = false;
 window.addEventListener('scroll', () => {
   if (Date.now() < quietUntil || pending) return;
@@ -637,11 +836,20 @@ class PreviewPage(QWebEnginePage):
     scrolled = Signal(float, bool)  # 뷰어를 사람이 스크롤함: (원본 줄 번호, 맨 끝인지)
     escPressed = Signal()  # 그림 슬라이드가 닫혀 있을 때 뷰어에서 Esc
     yChanged = Signal(float)  # 뷰어 스크롤 위치(px) — 문서마다 읽던 위치를 기억
+    edited = Signal(dict)  # 뷰어에서 고친 블록 {start, next, md0, md1}
+    editLost = Signal()  # 고친 자리를 잃음(앞뒤 블록이 함께 지워짐) → 원본에서 다시 그린다
 
     def javaScriptConsoleMessage(self, level, message: str, line: int, source: str) -> None:  # noqa: N802
         if message.startswith("__mdscroll__ "):
             _, ln, at_end = message.split()
             self.scrolled.emit(float(ln), at_end == "true")
+        elif message.startswith("__mdedit__ "):
+            try:
+                self.edited.emit(json.loads(message[len("__mdedit__ ") :]))
+            except ValueError:
+                pass
+        elif message == "__mdeditlost__":
+            self.editLost.emit()
         elif message.startswith("__mdy__ "):
             self.yChanged.emit(float(message.split()[1]))
         elif message == "__mdesc__":
@@ -771,6 +979,7 @@ class MainWindow(QMainWindow):
         self._office_jobs: dict[Path, OfficePdfWorker] = {}  # 원본 모양 PDF를 만드는 중인 파일
         self._office_warned = False  # Office가 없을 때 알림은 한 번만
         self._change_list: QDialog | None = None  # [바뀐 곳 목록] 작은 창
+        self._viewer_editing = False  # 뷰어에서 고친 것을 원본에 넣는 중 → 뷰어를 다시 그리지 않는다(커서 유지)
 
         # 다른 프로그램이 파일을 바꾸면 알아채서 다시 읽는다
         self.watcher = QFileSystemWatcher(self)
@@ -832,6 +1041,8 @@ class MainWindow(QMainWindow):
         self.preview_page.openMarkdown.connect(lambda p: self.open_paths([p]))
         self.preview_page.scrolled.connect(self._on_preview_scrolled)
         self.preview_page.yChanged.connect(self._on_preview_y)
+        self.preview_page.edited.connect(self._on_viewer_edit)
+        self.preview_page.editLost.connect(self._on_viewer_edit_lost)
         self.preview_page.escPressed.connect(lambda: self.fullscreen_action.setChecked(False))
         self.preview.loadFinished.connect(self._on_preview_loaded)
 
@@ -909,6 +1120,7 @@ class MainWindow(QMainWindow):
         e.addMenu(self.blank_menu)
 
         v = self.menuBar().addMenu("보기(&V)")
+        v.addAction(self.viewer_edit_action)
         v.addAction(self.source_action)
         v.addAction(self.toc_action)
         v.addAction(self.sync_action)
@@ -1157,6 +1369,16 @@ class MainWindow(QMainWindow):
         self.symbol_action.triggered.connect(self.show_symbols)
         bar.addAction(self.symbol_action)
         bar.addSeparator()
+        self.viewer_edit_action = QAction("뷰어 편집", self, checkable=True)
+        self.viewer_edit_action.setIcon(icons.get("edit"))
+        self.viewer_edit_action.setShortcut("Ctrl+E")
+        self.viewer_edit_action.setToolTip(
+            "켜면 오른쪽 뷰어에서 바로 글을 고칠 수 있습니다 — 고친 내용은 왼쪽 원본(마크다운)에 자동으로 들어갑니다 (Ctrl+E)\n"
+            "고친 문단·제목·목록·표만 원본에서 바뀌고 나머지는 그대로입니다. 흐름도(Mermaid)는 원본에서 고치세요."
+        )
+        self.viewer_edit_action.setChecked(self.settings.value("viewerEdit", False, type=bool))
+        self.viewer_edit_action.toggled.connect(self._on_viewer_edit_toggled)
+        bar.addAction(self.viewer_edit_action)
         bar.addAction(self.source_action)
         bar.addAction(self.toc_action)
         bar.addAction(self.sync_action)
@@ -2181,6 +2403,8 @@ class MainWindow(QMainWindow):
         self.render_preview()
 
     def _on_text_changed(self) -> None:
+        if self._viewer_editing:  # 뷰어에서 고친 글이 원본에 들어가는 중: 뷰어는 이미 그 모습이다
+            return
         if self.current is not None:  # 큰 문서는 조금 더 기다렸다 그린다(타자 중 매번 전체를 만드는 부담을 줄임)
             self.render_timer.setInterval(render_delay(self.current.qdoc.characterCount()))
         self.render_timer.start()
@@ -2238,9 +2462,11 @@ class MainWindow(QMainWindow):
         guide = "true" if self.a4_action.isChecked() and not self.current.is_text else "false"
         # 다른 문서로 옮겨 왔으면 그 문서에서 읽던 위치로(처음 여는 문서는 맨 위), 같은 문서를 다시 그릴 때는 그대로
         y = "null" if self._shown_doc is self.current else json.dumps(self.current.view_y)
+        editable = "true" if self._viewer_editable() else "false"
         self._shown_doc = self.current
         self.preview_page.runJavaScript(
-            f"setGuide({guide}, {json.dumps(self.current.name)}); setContent({json.dumps(body)}, {lines}, {changed}, {y});"
+            f"setGuide({guide}, {json.dumps(self.current.name)}); editOn = {editable}; "
+            f"setContent({json.dumps(body)}, {lines}, {changed}, {y});"
         )
         self.sync_scroll()
 
@@ -2329,6 +2555,49 @@ class MainWindow(QMainWindow):
             self.sync_scroll()
         else:  # 동시보기가 꺼져 있어도 뷰어를 그 줄로 옮긴다(원본을 숨긴 경우 등)
             self.preview_page.runJavaScript(f"scrollToLine({int(n)}, false);")
+
+    # ---------- 뷰어에서 편집 → 원본 자동 반영 ----------
+    def _viewer_editable(self) -> bool:
+        d = self.current
+        return bool(self.viewer_edit_action.isChecked() and d is not None and d.kind == "md" and not d.view_only)
+
+    def _on_viewer_edit_toggled(self, on: bool) -> None:
+        self.settings.setValue("viewerEdit", on)
+        self.preview_page.runJavaScript(f"setEditable({'true' if self._viewer_editable() else 'false'});")
+        if on and self.current is not None and not self._viewer_editable():
+            self.statusBar().showMessage("뷰어 편집은 마크다운 문서에서만 됩니다(이 파일은 보기 전용이거나 표 보기).", 5000)
+        else:
+            self.statusBar().showMessage(
+                "뷰어 편집 켬 — 오른쪽 뷰어에서 고치면 왼쪽 원본에 자동으로 들어갑니다." if on else "뷰어 편집 끔", 4000
+            )
+        if on:
+            self.preview.setFocus()
+        else:
+            self.render_preview()  # 고치며 생긴 모양을 원본 기준으로 다시 그린다
+
+    def _on_viewer_edit(self, data: dict) -> None:
+        """뷰어에서 고친 블록을 원본(편집기)에 넣는다. 되돌리기(Ctrl+Z)가 되고 뷰어는 다시 그리지 않는다."""
+        doc = self.current
+        start, nxt = int(data.get("start", 0)), int(data.get("next", -1))
+        if doc is None or not self._viewer_editable():
+            self.preview_page.runJavaScript(f"editApplied({start}, {nxt}, 0);")
+            return
+        text = doc.qdoc.toPlainText()
+        s, e, repl, delta = viewer_edit(text, start, nxt, str(data.get("md0", "")), str(data.get("md1", "")))
+        if s != e or repl:
+            cur = QTextCursor(doc.qdoc)
+            cur.setPosition(py_to_q(text, s))
+            cur.setPosition(py_to_q(text, e), QTextCursor.MoveMode.KeepAnchor)
+            self._viewer_editing = True
+            try:
+                cur.insertText(repl)
+            finally:
+                self._viewer_editing = False
+        self.preview_page.runJavaScript(f"editApplied({start}, {nxt}, {delta});")
+
+    def _on_viewer_edit_lost(self) -> None:
+        self.statusBar().showMessage("고친 자리를 찾지 못해 원본 기준으로 다시 그렸습니다 — 방금 지운 내용을 확인하세요.", 6000)
+        self.render_preview()
 
     def _on_preview_y(self, y: float) -> None:
         """뷰어 스크롤 위치를 지금 문서에 적어 둔다(다른 문서를 보다 돌아오면 여기로)."""

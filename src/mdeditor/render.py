@@ -70,10 +70,15 @@ def render_body(text: str, base_dir: Path | None = None) -> str:
             tok.nesting = 0
             tok.content = f'<pre class="mermaid"{line_attr}>{html.escape(tok.content)}</pre>\n'
         for child in tok.children or []:
+            # 원래 경로는 data-md-*에 남긴다(뷰어에서 고친 글을 마크다운으로 되돌릴 때 상대 경로를 지키려고)
             if child.type == "image":
-                child.attrSet("src", _absolute(str(child.attrGet("src") or ""), base_dir))
+                orig = str(child.attrGet("src") or "")
+                child.attrSet("data-md-src", unquote(orig))
+                child.attrSet("src", _absolute(orig, base_dir))
             elif child.type == "link_open":
-                child.attrSet("href", _absolute(str(child.attrGet("href") or ""), base_dir))
+                orig = str(child.attrGet("href") or "")
+                child.attrSet("data-md-href", unquote(orig))
+                child.attrSet("href", _absolute(orig, base_dir))
     return _MD.renderer.render(tokens, _MD.options, env)
 
 
