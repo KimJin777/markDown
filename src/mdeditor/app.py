@@ -13,7 +13,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QMarginsF, QPoint, QSettings, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QFile, QFileSystemWatcher, QMarginsF, QPoint, QSettings, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -35,12 +35,15 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QColorDialog,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QGridLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -60,15 +63,18 @@ from PySide6.QtWidgets import (
 )
 
 from mdeditor import __version__
-from mdeditor.fmt import blank, find_all, insert_text, locate_in_source, next_match, py_to_q, q_to_py, set_heading, set_size, toggle_wrap
-from mdeditor import autosave, changelog, fileassoc, hwp2md, icons, pdf2md, shortcut, single, symbols, update
+from mdeditor.fmt import (
+    blank, find_all, image_link, insert_text, locate_in_source, next_match, py_to_q, q_to_py, set_align, set_color, set_heading,
+    set_size, toggle_wrap,
+)
+from mdeditor import autosave, changelog, fileassoc, hwp2md, icons, office2md, pdf2md, shortcut, single, symbols, update
 from mdeditor.render import IMAGE_SUFFIXES, kind_of, page, print_document, render_any, render_image
 
-MD_SUFFIXES = {".md", ".markdown", ".mdown", ".txt", ".json", ".yaml", ".yml", ".csv", ".tsv", ".pdf", ".hwp", ".hwpx"} | IMAGE_SUFFIXES
+MD_SUFFIXES = {".md", ".markdown", ".mdown", ".txt", ".json", ".yaml", ".yml", ".csv", ".tsv", ".pdf", ".hwp", ".hwpx"} | IMAGE_SUFFIXES | office2md.SUFFIXES
 MD_FILTER = (
-    "읽을 수 있는 파일 (*.md *.markdown *.mdown *.txt *.json *.yaml *.yml *.csv *.tsv *.pdf *.hwp *.hwpx "
+    "읽을 수 있는 파일 (*.md *.markdown *.mdown *.txt *.json *.yaml *.yml *.csv *.tsv *.pdf *.hwp *.hwpx *.docx *.pptx *.xlsx *.xlsm "
     "*.png *.jpg *.jpeg *.gif *.bmp *.webp *.svg);;마크다운 (*.md *.markdown *.mdown);;텍스트 (*.txt);;JSON (*.json);;"
-    "YAML (*.yaml *.yml);;CSV (*.csv *.tsv);;PDF (*.pdf);;HWP (*.hwp *.hwpx);;그림 (*.png *.jpg *.jpeg *.gif *.bmp *.webp *.svg);;모든 파일 (*)"
+    "YAML (*.yaml *.yml);;CSV (*.csv *.tsv);;PDF (*.pdf);;HWP (*.hwp *.hwpx);;워드·파워포인트·엑셀 (*.docx *.pptx *.xlsx *.xlsm);;그림 (*.png *.jpg *.jpeg *.gif *.bmp *.webp *.svg);;모든 파일 (*)"
 )
 SAVE_FILTER = "마크다운 (*.md *.markdown *.mdown);;텍스트 (*.txt);;JSON (*.json);;YAML (*.yaml *.yml);;CSV (*.csv *.tsv);;모든 파일 (*)"
 ICON = Path(__file__).with_name("icon.ico")
@@ -133,8 +139,9 @@ const hush = () => { quietUntil = Date.now() + 200; };
 const blocks = () => Array.from(document.querySelectorAll('#content [data-line]'))
   .map(el => ({ n: +el.dataset.line, y: el.getBoundingClientRect().top + window.scrollY }));
 let totalLines = 1;  // 원본 줄 수(줄 표시가 없는 보기에서 비율 스크롤에 씀)
-function setContent(html, lines, changed) {
+function setContent(html, lines, changed, y) {
   hush(); totalLines = lines || 1; document.getElementById('content').innerHTML = html; buildToc(); markChanged(changed || []);
+  if (y !== null && y !== undefined) window.scrollTo(0, y);  // 다른 문서로 옮겨 왔으면 그 문서에서 읽던 위치(처음이면 맨 위)
   renderMermaid();
   if (slidesOn()) { slides = contentImages(); if (slides.length) showSlide(Math.min(si, slides.length - 1)); else closeSlides(); }
   guideH = -1; drawGuide();
@@ -300,6 +307,12 @@ function selectionInfo() {
   pre.setEnd(r.startContainer, r.startOffset);
   return JSON.stringify({ line: n, end: later.length ? Math.min(...later) : -1, text: s.toString(), before: pre.toString() });
 }
+let yPending = false;  // 문서마다 읽던 위치를 기억하도록 뷰어 스크롤 위치를 알린다
+window.addEventListener('scroll', () => {
+  if (yPending) return;
+  yPending = true;
+  setTimeout(() => { yPending = false; console.log('__mdy__ ' + window.scrollY); }, 150);
+});
 let pending = false;
 window.addEventListener('scroll', () => {
   if (Date.now() < quietUntil || pending) return;
@@ -454,7 +467,10 @@ class Doc:
     changed_outside: bool = False  # 다른 프로그램이 파일을 바꿈 → [새로 불러오기](F5)를 기다리는 중
     changed_lines: list[int] = field(default_factory=list)  # 새로 불러와서 바뀐 줄(파란색) — 여기서 고치면 지운다
     reloaded: bool = False  # 바뀐 파일을 새로 불러왔고 아직 [검토완료] 전 → 목록에 ↻(파란색)
-    base_override: Path | None = None  # 상대 경로 그림의 기준 폴더(HWP: 임시 폴더에 꺼낸 그림을 가리킴)
+    base_override: Path | None = None  # 상대 경로 그림의 기준 폴더(HWP·Office: 임시 폴더에 꺼낸 그림을 가리킴)
+    office_pdf: Path | None = None  # Office 원본 모양 보기: MS Office로 만든 PDF(임시 폴더)
+    view_y: float = 0.0  # 뷰어에서 읽던 위치(px) — 다른 문서를 보다 돌아오면 여기로
+    editor_y: int = 0  # 원본 창에서 읽던 위치(스크롤 값)
 
     @property
     def name(self) -> str:
@@ -477,8 +493,8 @@ class Doc:
 
     @property
     def view_only(self) -> bool:
-        """보기만 하는 파일(PDF·그림·HWP): 원본 편집·저장 없음."""
-        return self.kind in ("pdf", "image", "hwp")
+        """보기만 하는 파일(PDF·그림·HWP·Office): 원본 편집·저장 없음."""
+        return self.kind in ("pdf", "image", "hwp", "office")
 
     @property
     def is_text(self) -> bool:
@@ -526,11 +542,28 @@ class PdfToMdWorker(QThread):
 
     def run(self) -> None:
         for src, out in self.jobs:
-            convert = hwp2md.convert if kind_of(src) == "hwp" else pdf2md.convert
+            convert = {"hwp": hwp2md.convert, "office": office2md.convert}.get(kind_of(src), pdf2md.convert)
             try:
                 self.converted.emit(src, out, convert(src, out))
             except Exception as e:  # noqa: BLE001 — 깨진 파일·암호 문서 등: 그 파일만 건너뛰고 알려 준다
                 self.converted.emit(src, out, e)
+
+
+class OfficePdfWorker(QThread):
+    """Office 원본 모양 보기: MS Office로 PDF를 만드는 일을 화면 밖에서 한다(Office가 뜨는 데 몇 초 걸림)."""
+
+    done = Signal(object, object, object)  # (원본 경로, PDF 경로, 오류 글 또는 None)
+
+    def __init__(self, src: Path, out: Path, parent=None) -> None:
+        super().__init__(parent)
+        self.src, self.out = src, out
+
+    def run(self) -> None:
+        try:
+            office2md.office_pdf(self.src, self.out)
+            self.done.emit(self.src, self.out, None)
+        except Exception as e:  # noqa: BLE001 — Office 없음·시간 초과·암호 문서 등
+            self.done.emit(self.src, self.out, str(e) or e.__class__.__name__)
 
 
 class FileList(QTreeWidget):
@@ -603,11 +636,14 @@ class PreviewPage(QWebEnginePage):
     openMarkdown = Signal(str)
     scrolled = Signal(float, bool)  # 뷰어를 사람이 스크롤함: (원본 줄 번호, 맨 끝인지)
     escPressed = Signal()  # 그림 슬라이드가 닫혀 있을 때 뷰어에서 Esc
+    yChanged = Signal(float)  # 뷰어 스크롤 위치(px) — 문서마다 읽던 위치를 기억
 
     def javaScriptConsoleMessage(self, level, message: str, line: int, source: str) -> None:  # noqa: N802
         if message.startswith("__mdscroll__ "):
             _, ln, at_end = message.split()
             self.scrolled.emit(float(ln), at_end == "true")
+        elif message.startswith("__mdy__ "):
+            self.yChanged.emit(float(message.split()[1]))
         elif message == "__mdesc__":
             self.escPressed.emit()
 
@@ -731,6 +767,10 @@ class MainWindow(QMainWindow):
         self.viewer_stack.addWidget(self.preview)
         self.viewer_stack.addWidget(self.pdf_view)
         self._pdf_shown: Path | None = None  # pdf_view에 올라 있는 파일
+        self._shown_doc: Doc | None = None  # 뷰어에 지금 그려진 문서(다른 문서로 옮겨 왔는지 알려고)
+        self._office_jobs: dict[Path, OfficePdfWorker] = {}  # 원본 모양 PDF를 만드는 중인 파일
+        self._office_warned = False  # Office가 없을 때 알림은 한 번만
+        self._change_list: QDialog | None = None  # [바뀐 곳 목록] 작은 창
 
         # 다른 프로그램이 파일을 바꾸면 알아채서 다시 읽는다
         self.watcher = QFileSystemWatcher(self)
@@ -791,6 +831,7 @@ class MainWindow(QMainWindow):
         self.editor.verticalScrollBar().valueChanged.connect(self.sync_scroll)
         self.preview_page.openMarkdown.connect(lambda p: self.open_paths([p]))
         self.preview_page.scrolled.connect(self._on_preview_scrolled)
+        self.preview_page.yChanged.connect(self._on_preview_y)
         self.preview_page.escPressed.connect(lambda: self.fullscreen_action.setChecked(False))
         self.preview.loadFinished.connect(self._on_preview_loaded)
 
@@ -826,6 +867,9 @@ class MainWindow(QMainWindow):
         self.reviewed_action = act(f, "비교 검토 완료", self.mark_reviewed, "Ctrl+F5")
         self.reviewed_action.setToolTip("새로 불러와 바뀐 부분(파란색)을 다 봤으면 눌러 보통 색으로 돌립니다 (Ctrl+F5)")
         self.reviewed_action.setEnabled(False)
+        self.changes_action = act(f, "바뀐 곳 목록...", self.show_change_list, "Ctrl+Shift+F5")
+        self.changes_action.setToolTip("새로 불러와 바뀐 줄(파란색)을 목록으로 봅니다 — 누르면 그 줄로 갑니다 (Ctrl+Shift+F5)")
+        self.changes_action.setEnabled(False)
         f.addSeparator()
         a_save = act(f, "저장", self.save_current, QKeySequence.StandardKey.Save)
         act(f, "다른 이름으로 저장...", self.save_current_as, "Ctrl+Shift+S")
@@ -835,12 +879,14 @@ class MainWindow(QMainWindow):
         self.close_checked_action = QAction("선택닫기", self)
         self.close_checked_action.setToolTip("목록에서 체크한 파일을 모두 닫습니다(저장 안 된 파일은 물어봄)")
         self.close_checked_action.triggered.connect(self.close_checked)
+        self.delete_action = act(f, "파일 삭제(휴지통으로)...", lambda: self.delete_files())
+        self.delete_action.setToolTip("체크한 파일(없으면 지금 보는 파일)을 디스크에서 지웁니다 — 휴지통으로 가므로 되살릴 수 있음")
         f.addSeparator()
         a_print = act(f, "체크한 파일 인쇄...", self.print_checked, QKeySequence.StandardKey.Print)
         a_pdf = act(f, "체크한 파일 PDF로 저장...", self.save_pdf, "Ctrl+Shift+P")
-        self.pdf2md_action = act(f, "PDF·HWP를 마크다운으로 바꾸기", self.convert_pdfs, "Ctrl+Shift+M")
+        self.pdf2md_action = act(f, "PDF·HWP·Office를 마크다운으로 바꾸기", self.convert_pdfs, "Ctrl+Shift+M")
         self.pdf2md_action.setToolTip(
-            "체크한 PDF·HWP(없으면 지금 보는 파일)를 같은 폴더에 '이름.md'로 바꿔 목록에 올립니다 — 그림은 옆 '이름_images' 폴더로"
+            "체크한 PDF·HWP·워드·PPT·엑셀(없으면 지금 보는 파일)을 같은 폴더에 '이름.md'로 바꿔 목록에 올립니다 — 그림은 옆 '이름_images' 폴더로"
         )
         f.addSeparator()
         act(f, "바탕화면에 바로가기 만들기", lambda: self.make_shortcut())
@@ -858,6 +904,7 @@ class MainWindow(QMainWindow):
         act(e, "다음 찾기", lambda: self.find_next(False), "F3")
         act(e, "이전 찾기", lambda: self.find_next(True), "Shift+F3")
         e.addSeparator()
+        e.addAction(self.image_action)
         e.addAction(self.symbol_action)
         e.addMenu(self.blank_menu)
 
@@ -875,6 +922,14 @@ class MainWindow(QMainWindow):
         self.auto_reload_action.setChecked(self.settings.value("autoReload", False, type=bool))
         self.auto_reload_action.toggled.connect(self._on_auto_reload_toggled)
         v.addAction(self.auto_reload_action)
+        self.office_original_action = QAction("워드·PPT·엑셀을 원본 모양으로 보기(MS Office 필요)", self, checkable=True)
+        self.office_original_action.setToolTip(
+            "켜면 PC에 깔린 MS Office로 PDF를 만들어 원본과 같은 모양으로 봅니다(파일마다 처음 몇 초).\n"
+            "끄면 글·표·그림만 뽑아 가볍게 봅니다(Office 없어도 됨)."
+        )
+        self.office_original_action.setChecked(self.settings.value("officeOriginal", False, type=bool))
+        self.office_original_action.toggled.connect(self._on_office_original_toggled)
+        v.addAction(self.office_original_action)
         # 지난 파일 목록 기억: 끌 때 열려 있던 파일을 다음 실행 때 그대로 다시 연다(경로만 기억 — 메모리 추가 사용 없음)
         self.restore_session_action = QAction("지난 파일 목록 기억하기", self, checkable=True)
         self.restore_session_action.setToolTip("켜면 끌 때 열려 있던 파일 목록을 다음 실행 때 그대로 다시 엽니다")
@@ -939,6 +994,7 @@ class MainWindow(QMainWindow):
             (a_open, "파일 올리기", "open"),
             (self.reload_action, "새로 불러오기", "reload"),
             (self.reviewed_action, "검토완료", "reviewed"),
+            (self.changes_action, "바뀐 곳", "changes"),
             (self.select_all_action, "모두선택", "select_all"),
             (self.close_checked_action, "선택닫기", "close"),
             ("sort", None, None),
@@ -1030,6 +1086,44 @@ class MainWindow(QMainWindow):
         fmt_action("기울임", "기울임", "*", None, "Ctrl+I", "italic", italic=True)
         fmt_action("밑줄", "밑줄", "<u>", "</u>", "Ctrl+U", "underline", under=True)
         fmt_action("취소선", "취소선", "~~", None, None, "strike", strike=True)
+
+        # 글자색: <span style="color:…">. 같은 색을 다시 고르면 바꾸기, '색 지우기'로 해제
+        color_btn = QToolButton()
+        color_btn.setText("글자색")
+        color_btn.setIcon(icons.get("color"))
+        self._tool_buttons.append(color_btn)
+        color_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        cmenu = QMenu(color_btn)
+        for label, hexc in (("빨강", "#cf222e"), ("파랑", "#0969da"), ("초록", "#1a7f37"), ("주황", "#bc4c00"), ("보라", "#8250df"), ("회색", "#6e7781")):
+            pix = icons.swatch(hexc)
+            cmenu.addAction(pix, label, lambda c=hexc: self.apply_format(lambda t, s, e: set_color(t, s, e, c)))
+        cmenu.addAction("다른 색...", self._pick_color)
+        cmenu.addSeparator()
+        cmenu.addAction("색 지우기(기본 검정)", lambda: self.apply_format(lambda t, s, e: set_color(t, s, e, None)))
+        color_btn.setMenu(cmenu)
+        color_btn.setToolTip("선택한 글자의 색을 바꿉니다 — 원본: <span style=\"color:#…\">글자</span>")
+        bar.addWidget(color_btn)
+
+        # 정렬: 선택한 줄(없으면 커서 줄)을 <div align="…">로 감싼다
+        align_btn = QToolButton()
+        align_btn.setText("정렬")
+        align_btn.setIcon(icons.get("align_center"))
+        self._tool_buttons.append(align_btn)
+        align_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        amenu = QMenu(align_btn)
+        for label, al, ic in (("왼쪽 정렬(기본)", "left", "align_left"), ("가운데 정렬", "center", "align_center"), ("오른쪽 정렬", "right", "align_right")):
+            amenu.addAction(icons.get(ic), label, lambda a=al: self.apply_format(lambda t, s, e: set_align(t, s, e, a)))
+        align_btn.setMenu(amenu)
+        align_btn.setToolTip("선택한 줄(없으면 커서가 있는 줄)을 왼쪽·가운데·오른쪽으로 정렬합니다 — 원본: <div align=\"center\">")
+        bar.addWidget(align_btn)
+        bar.addSeparator()
+
+        self.image_action = QAction("그림 넣기", self)
+        self.image_action.setIcon(icons.get("insert_image"))
+        self.image_action.setShortcut("Ctrl+Shift+I")
+        self.image_action.setToolTip("그림 파일을 골라 커서 자리에 넣습니다 (Ctrl+Shift+I) — 문서 폴더 기준 상대 경로로 들어갑니다")
+        self.image_action.triggered.connect(self.insert_images)
+        bar.addAction(self.image_action)
         bar.addSeparator()
 
         # 빈칸: 마크다운은 빈칸을 하나로 줄이므로 &emsp;로 넣는다. 선택한 글자가 있으면 그 자리를 빈칸으로(문제 만들기)
@@ -1397,6 +1491,10 @@ class MainWindow(QMainWindow):
         root = self.files.invisibleRootItem()
         menu.addAction("모든 폴더 펼치기", lambda: self.expand_folders(True, root))
         menu.addAction("모든 폴더 접기", lambda: self.expand_folders(False, root))
+        doc = item.data(0, Qt.ItemDataRole.UserRole) if item is not None and not self._is_folder(item) else None
+        if doc is not None and doc.path is not None:
+            menu.addSeparator()
+            menu.addAction("이 파일 삭제(휴지통으로)...", lambda: self.delete_files([doc]))
         menu.exec(self.files.viewport().mapToGlobal(pos))
 
     def _on_item_changed(self, item: QTreeWidgetItem | None, _prev) -> None:
@@ -1405,9 +1503,14 @@ class MainWindow(QMainWindow):
         doc: Doc | None = item.data(0, Qt.ItemDataRole.UserRole)
         if doc is None:  # 폴더 칸: 보던 파일을 그대로 둔다
             return
+        if self.current is not None and self.current is not doc:
+            self.current.editor_y = self.editor.verticalScrollBar().value()  # 읽던 위치를 기억해 두고 옮긴다
         self.current = doc
         self.editor.setDocument(doc.qdoc)
         self.editor.setReadOnly(doc.view_only)
+        self.editor.verticalScrollBar().setValue(doc.editor_y)  # 처음 여는 문서는 0 = 맨 위
+        if doc.editor_y:  # 긴 문서는 줄 배치가 끝난 뒤에야 스크롤 범위가 잡혀 한 번 더 맞춘다
+            QTimer.singleShot(0, lambda d=doc, y=doc.editor_y: d is self.current and self.editor.verticalScrollBar().setValue(y))
         if doc.is_pdf:
             placeholder = (
                 "PDF 파일은 오른쪽 뷰어에서 보기만 합니다(원본 편집 없음).\n"
@@ -1456,6 +1559,7 @@ class MainWindow(QMainWindow):
             {
                 "txt": "텍스트(.txt) → 저장 시 .md", "json": "JSON", "yaml": "YAML", "csv": "CSV", "tsv": "TSV",
                 "pdf": "PDF(보기만)", "image": "그림(보기만)", "hwp": "HWP(보기만) — 고치려면 MD로 바꾸기",
+                "office": "워드·PPT·엑셀(보기만) — 고치려면 MD로 바꾸기",
             }.get(d.kind, "마크다운")
         )
         self.st_enc.setText("" if d.view_only else f"{d.encoding} · {'CRLF' if d.newline == chr(13) + chr(10) else 'LF'}")
@@ -1561,8 +1665,8 @@ class MainWindow(QMainWindow):
                 kind = kind_of(f)
                 if kind in ("pdf", "image"):  # 뷰어가 파일을 직접 보여 준다 — 본문을 읽지 않는다
                     text, enc, newline = "", "", "\n"
-                elif kind == "hwp":  # HWP·HWPX는 마크다운으로 바꿔 보여 준다(보기 전용)
-                    text, base = self._load_hwp(f)
+                elif kind in ("hwp", "office"):  # HWP·워드·PPT·엑셀은 마크다운으로 바꿔 보여 준다(보기 전용)
+                    text, base = self._load_converted(f)
                     enc, newline = "", "\n"
                 else:
                     text, enc, newline = read_text(f)
@@ -1579,14 +1683,23 @@ class MainWindow(QMainWindow):
             self.files.setCurrentItem(item)
         self.statusBar().showMessage(f"{len(files)}개 파일을 올렸습니다.", 4000)
 
-    def _load_hwp(self, f: Path) -> tuple[str, Path]:
-        """HWP·HWPX를 마크다운으로 바꿔 읽는다. 그림은 임시 폴더에 꺼내 뷰어가 가리킨다(원본 옆에는 아무것도 안 만듦)."""
+    @staticmethod
+    def _cache_dir(f: Path) -> Path:
+        """HWP·Office를 보여 줄 때 꺼낸 그림·만든 PDF를 두는 임시 폴더(파일의 고친 시각마다 따로)."""
         stamp = file_stamp(f)
-        cache = Path(tempfile.gettempdir()) / "mdEditor-hwp" / f"{pdf2md._safe(f.stem)}-{int((stamp or (0, 0))[0])}"
+        if kind_of(f) == "hwp":  # 예전과 같은 폴더 이름
+            return Path(tempfile.gettempdir()) / "mdEditor-hwp" / f"{pdf2md._safe(f.stem)}-{int((stamp or (0, 0))[0])}"
+        ext = f.suffix.lower().lstrip(".")
+        return Path(tempfile.gettempdir()) / "mdEditor-office" / f"{pdf2md._safe(f.stem)}-{ext}-{int((stamp or (0, 0))[0])}"
+
+    def _load_converted(self, f: Path) -> tuple[str, Path]:
+        """HWP·워드·PPT·엑셀을 마크다운으로 바꿔 읽는다. 그림은 임시 폴더에 꺼내 뷰어가 가리킨다(원본 옆에는 아무것도 안 만듦)."""
+        cache = self._cache_dir(f)
         cache.mkdir(parents=True, exist_ok=True)
+        convert = hwp2md.convert if kind_of(f) == "hwp" else office2md.convert
         QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)  # 그림 많은 파일은 1~2초
         try:
-            return hwp2md.convert(f, cache / f"{f.stem}.md"), cache
+            return convert(f, cache / f"{f.stem}.md"), cache
         finally:
             QApplication.restoreOverrideCursor()
 
@@ -1652,9 +1765,10 @@ class MainWindow(QMainWindow):
         """파일에서 다시 읽는다. 여기서 고치고 저장하지 않은 내용이 있으면 먼저 묻는다."""
         if doc.view_only:
             doc.changed_outside = False
-            if doc.kind == "hwp":  # 바뀐 HWP는 다시 마크다운으로 바꾼다
+            if doc.kind in ("hwp", "office"):  # 바뀐 HWP·Office는 다시 마크다운으로 바꾼다
+                doc.office_pdf = None  # 원본 모양 PDF도 다시 만든다
                 try:
-                    text, doc.base_override = self._load_hwp(doc.path)
+                    text, doc.base_override = self._load_converted(doc.path)
                 except Exception as e:  # noqa: BLE001
                     QMessageBox.warning(self, "새로 불러오기", f"{doc.path}\n{e}")
                     return
@@ -1666,7 +1780,7 @@ class MainWindow(QMainWindow):
             if doc is self.current:
                 self._show_pdf(doc.path, reload=True) if doc.is_pdf else self.render_preview()
             self._refresh_item(doc)
-            kind_name = {"pdf": "PDF", "image": "그림"}.get(doc.kind, "HWP")
+            kind_name = {"pdf": "PDF", "image": "그림", "office": "Office 파일"}.get(doc.kind, "HWP")
             self.statusBar().showMessage(f"{kind_name}을 새로 불러왔습니다: {doc.name}", 5000)
             return
         try:
@@ -1734,6 +1848,9 @@ class MainWindow(QMainWindow):
                 sels.append(sel)
         self.editor.setExtraSelections(sels)
         self.reviewed_action.setEnabled(bool(sels) or (doc is not None and doc.reloaded))
+        self.changes_action.setEnabled(bool(sels))
+        if self._change_list is not None and self._change_list.isVisible():
+            self._fill_change_list()
 
     def mark_reviewed(self) -> None:
         """[검토완료]: 새로 불러와 바뀐 부분(파란색)을 다 봤다 — 편집기·뷰어 모두 보통 색으로."""
@@ -1790,11 +1907,11 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _kind_name(doc: Doc) -> str:
-        return {"pdf": "PDF", "image": "그림 파일", "hwp": "HWP 파일"}.get(doc.kind, "이 파일")
+        return {"pdf": "PDF", "image": "그림 파일", "hwp": "HWP 파일", "office": "Office 파일"}.get(doc.kind, "이 파일")
 
     def save(self, doc: Doc) -> bool:
         if doc.view_only:
-            extra = " MD로 바꾸면 고칠 수 있습니다." if doc.kind == "hwp" else ""
+            extra = " MD로 바꾸면 고칠 수 있습니다." if doc.kind in ("hwp", "office") else ""
             self.statusBar().showMessage(f"{self._kind_name(doc)}은 보기만 하므로 저장할 것이 없습니다.{extra}", 5000)
             return True
         if doc.path and doc.is_text:
@@ -1868,6 +1985,10 @@ class MainWindow(QMainWindow):
         targets = self._checked() or ([self.current] if self.current else [])
         if not targets or not self._confirm_discard([d for d in targets if d.dirty]):
             return
+        self._close_docs(targets)
+
+    def _close_docs(self, targets: list[Doc]) -> None:
+        """문서들을 목록에서 닫는다(저장 여부는 묻지 않음 — 부르는 쪽이 먼저 확인)."""
         # 한꺼번에 지우고 목록은 한 번만 다시 그린다(하나씩 지우며 매번 다시 그리는 동안 프로그램이 죽는 일이 있었음)
         closing = {id(d) for d in targets}
         for doc in targets:
@@ -2068,6 +2189,11 @@ class MainWindow(QMainWindow):
         if self.current is not None and self.current.is_pdf:
             self._show_pdf(self.current.path)
             return
+        if self.current is not None and self.current.kind == "office" and self.office_original_action.isChecked():
+            if self.current.office_pdf is not None and self.current.office_pdf.exists():
+                self._show_pdf(self.current.office_pdf)
+                return
+            self._make_office_pdf(self.current)  # 만드는 동안은 글·표 보기로 보여 준다
         self.viewer_stack.setCurrentWidget(self.preview)
         if not self._preview_ready or self.current is None:
             return
@@ -2110,8 +2236,11 @@ class MainWindow(QMainWindow):
         lines = self.current.qdoc.blockCount()
         changed = json.dumps(self.current.changed_lines)
         guide = "true" if self.a4_action.isChecked() and not self.current.is_text else "false"
+        # 다른 문서로 옮겨 왔으면 그 문서에서 읽던 위치로(처음 여는 문서는 맨 위), 같은 문서를 다시 그릴 때는 그대로
+        y = "null" if self._shown_doc is self.current else json.dumps(self.current.view_y)
+        self._shown_doc = self.current
         self.preview_page.runJavaScript(
-            f"setGuide({guide}, {json.dumps(self.current.name)}); setContent({json.dumps(body)}, {lines}, {changed});"
+            f"setGuide({guide}, {json.dumps(self.current.name)}); setContent({json.dumps(body)}, {lines}, {changed}, {y});"
         )
         self.sync_scroll()
 
@@ -2124,6 +2253,169 @@ class MainWindow(QMainWindow):
             if reload:  # 같은 주소는 캐시를 쓸 수 있어 뒤에 표를 붙여 새로 읽힌다
                 url.setQuery(f"r={int((file_stamp(path) or (0, 0))[0] * 1000)}")
             self.pdf_view.load(url)
+
+    # ---------- 글자색·그림 넣기 ----------
+    def _pick_color(self) -> None:
+        c = QColorDialog.getColor(QColor("#cf222e"), self, "글자색 고르기")
+        if c.isValid():
+            self.apply_format(lambda t, s, e: set_color(t, s, e, c.name()))
+
+    def insert_images(self) -> None:
+        """그림 파일을 골라 커서 자리에 ![이름](경로)로 넣는다. 여러 개면 한 줄에 하나씩."""
+        doc = self.current
+        if doc is None or doc.view_only:
+            self.statusBar().showMessage("보기 전용 파일에는 그림을 넣을 수 없습니다.", 4000)
+            return
+        start = str(doc.path.parent) if doc.path else self._last_dir()
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "넣을 그림 고르기", start, "그림 (*.png *.jpg *.jpeg *.gif *.bmp *.webp *.svg);;모든 파일 (*)"
+        )
+        if not files:
+            return
+        base = str(doc.path.parent) if doc.path else None
+        links = [image_link(str(Path(f)), base) for f in files]
+        self.insert("\n\n".join(links))
+        if doc.path is None:
+            self.statusBar().showMessage("새 문서라 그림을 전체 경로로 넣었습니다 — 저장한 뒤 넣으면 상대 경로로 들어갑니다.", 6000)
+
+    # ---------- 바뀐 곳 목록 ----------
+    def show_change_list(self) -> None:
+        """새로 불러와 바뀐 줄을 작은 창에 늘어놓는다. 누르면 원본(동시보기면 뷰어도)이 그 줄로 간다."""
+        if self._change_list is None:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("바뀐 곳 목록")
+            dlg.resize(460, 380)
+            lst = QListWidget(dlg)
+            lst.itemClicked.connect(self._goto_change)
+            lst.itemActivated.connect(self._goto_change)
+            box = QVBoxLayout(dlg)
+            box.addWidget(QLabel("새로 불러와 바뀐 줄입니다. 누르면 그 줄로 갑니다."))
+            box.addWidget(lst)
+            close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+            close.rejected.connect(dlg.close)
+            box.addWidget(close)
+            dlg.list = lst
+            self._change_list = dlg
+        self._fill_change_list()
+        self._change_list.show()
+        self._change_list.raise_()
+
+    def _fill_change_list(self) -> None:
+        lst = self._change_list.list
+        lst.clear()
+        doc = self.current
+        lines = sorted(doc.changed_lines) if doc is not None else []
+        self._change_list.setWindowTitle(f"바뀐 곳 목록 — {doc.name if doc else ''} ({len(lines)}줄)")
+        for n in lines:
+            block = doc.qdoc.findBlockByNumber(n)
+            text = block.text().strip() if block.isValid() else ""
+            it = QListWidgetItem(f"{n + 1}줄   {text[:80] or '(빈 줄)'}")
+            it.setData(Qt.ItemDataRole.UserRole, n)
+            lst.addItem(it)
+        if not lines:
+            lst.addItem("바뀐 줄이 없습니다.")
+
+    def _goto_change(self, item: QListWidgetItem) -> None:
+        n = item.data(Qt.ItemDataRole.UserRole)
+        if n is None or self.current is None:
+            return
+        block = self.current.qdoc.findBlockByNumber(int(n))
+        if not block.isValid():
+            return
+        cur = QTextCursor(block)
+        self.editor.setTextCursor(cur)
+        self.editor.centerCursor()
+        if self.sync_action.isChecked():
+            self.sync_scroll()
+        else:  # 동시보기가 꺼져 있어도 뷰어를 그 줄로 옮긴다(원본을 숨긴 경우 등)
+            self.preview_page.runJavaScript(f"scrollToLine({int(n)}, false);")
+
+    def _on_preview_y(self, y: float) -> None:
+        """뷰어 스크롤 위치를 지금 문서에 적어 둔다(다른 문서를 보다 돌아오면 여기로)."""
+        if self.current is not None and self._shown_doc is self.current:
+            self.current.view_y = y
+
+    # ---------- 워드·PPT·엑셀 원본 모양 보기(MS Office로 PDF) ----------
+    def _on_office_original_toggled(self, on: bool) -> None:
+        self.settings.setValue("officeOriginal", on)
+        self._pdf_shown = None
+        self.render_preview()
+        self.statusBar().showMessage(
+            "워드·PPT·엑셀을 MS Office로 원본 모양으로 봅니다(파일마다 처음 몇 초)." if on else "워드·PPT·엑셀을 글·표 중심으로 가볍게 봅니다.",
+            5000,
+        )
+
+    def _make_office_pdf(self, doc: Doc) -> None:
+        if doc.path is None or doc.path in self._office_jobs:
+            return
+        out = self._cache_dir(doc.path) / f"{doc.path.stem}.pdf"
+        if out.exists():  # 같은 판을 전에 만들어 둔 것
+            doc.office_pdf = out
+            QTimer.singleShot(0, self.render_preview)
+            return
+        worker = OfficePdfWorker(doc.path, out, self)
+        worker.done.connect(self._on_office_pdf_done)
+        worker.finished.connect(worker.deleteLater)
+        self._office_jobs[doc.path] = worker
+        self.statusBar().showMessage(f"MS Office로 원본 모양을 만드는 중입니다... {doc.name} (그동안 글·표로 보여 줍니다)")
+        worker.start()
+
+    def _on_office_pdf_done(self, src: Path, out: Path, err) -> None:
+        self._office_jobs.pop(src, None)
+        if err:
+            self.statusBar().showMessage(f"원본 모양으로 보지 못했습니다: {src.name} — 글·표로 보여 줍니다", 8000)
+            if not self._office_warned:
+                self._office_warned = True
+                QMessageBox.information(
+                    self, "원본 모양으로 보기",
+                    f"{src.name}\n\nMS Office로 PDF를 만들지 못했습니다.\n{err}\n\n"
+                    "글·표·그림만 뽑아 보여 줍니다. (보기 메뉴에서 '원본 모양으로 보기'를 끌 수 있습니다)",
+                )
+            return
+        for d in self.docs:
+            if d.path == src:
+                d.office_pdf = out
+        self.statusBar().showMessage(f"원본 모양으로 보여 줍니다: {src.name}", 4000)
+        if self.current is not None and self.current.path == src and self.office_original_action.isChecked():
+            self.render_preview()
+
+    # ---------- 파일 삭제(휴지통으로) ----------
+    def delete_files(self, targets: list[Doc] | None = None) -> None:
+        """체크한 파일(없으면 지금 보는 파일)을 휴지통으로 보내고 목록에서 닫는다."""
+        if not targets:
+            targets = self._checked() or ([self.current] if self.current else [])
+        targets = [d for d in targets if d.path is not None and d.path.exists()]
+        if not targets:
+            self.statusBar().showMessage("지울 파일이 없습니다(저장하지 않은 새 문서는 목록에서 닫으세요).", 4000)
+            return
+        names = "\n".join(f"  • {d.path}" for d in targets[:15]) + ("\n  ..." if len(targets) > 15 else "")
+        dirty = [d for d in targets if d.dirty]
+        warn = "\n\n저장하지 않은 내용이 있는 파일도 있습니다 — 그 내용은 사라집니다." if dirty else ""
+        r = QMessageBox.question(
+            self, "파일 삭제",
+            f"{len(targets)}개 파일을 휴지통으로 보낼까요?\n\n{names}{warn}\n\n휴지통에서 되살릴 수 있습니다.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel,
+        )
+        if r != QMessageBox.StandardButton.Yes:
+            return
+        done, fail = [], []
+        for d in targets:
+            self._unwatch(d)
+            ok = QFile.moveToTrash(str(d.path))
+            ok = ok[0] if isinstance(ok, tuple) else bool(ok)
+            (done if ok else fail).append(d)
+            if not ok:
+                self._watch(d)
+        if done:
+            for d in done:
+                d.saved_text = d.qdoc.toPlainText()  # 닫을 때 저장하겠냐고 묻지 않게
+            self._close_docs(done)
+            self.statusBar().showMessage(f"{len(done)}개 파일을 휴지통으로 보냈습니다.", 5000)
+        if fail:
+            QMessageBox.warning(
+                self, "파일 삭제",
+                "지우지 못한 파일이 있습니다(다른 프로그램이 쓰는 중일 수 있음).\n\n" + "\n".join(str(d.path) for d in fail),
+            )
 
     def sync_scroll(self) -> None:
         """편집기 → 뷰어 (동시보기가 켜져 있을 때만)."""
@@ -2160,12 +2452,12 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("마크다운으로 바꾸는 중입니다. 끝난 뒤 다시 하세요.", 4000)
             return
         checked = self._checked()
-        srcs = [d.path for d in checked if d.kind in ("pdf", "hwp")] or (
-            [self.current.path] if self.current is not None and self.current.kind in ("pdf", "hwp") else []
+        srcs = [d.path for d in checked if d.kind in ("pdf", "hwp", "office")] or (
+            [self.current.path] if self.current is not None and self.current.kind in ("pdf", "hwp", "office") else []
         )
         if not srcs:
             QMessageBox.information(
-                self, "MD로 바꾸기", "바꿀 파일이 없습니다.\nPDF·HWP 파일을 목록에 올려 체크하거나, 그 파일을 연 채로 다시 누르세요."
+                self, "MD로 바꾸기", "바꿀 파일이 없습니다.\nPDF·HWP·워드·PPT·엑셀 파일을 목록에 올려 체크하거나, 그 파일을 연 채로 다시 누르세요."
             )
             return
         self._pdf2md_total, self._pdf2md_out, self._pdf2md_fail = len(srcs), [], []

@@ -77,3 +77,45 @@ def test_locate_preview_selection_in_source():
     # 범위 밖·없는 글자는 None
     assert locate_in_source(t, 2, 4, "끝", "") is None
     assert locate_in_source(t, 2, 4, "  ", "") is None
+
+
+def test_set_color_wrap_change_remove():
+    from mdeditor.fmt import set_color
+
+    t = "가 나 다"
+    rs, re_, new, a, b = set_color(t, 2, 3, "#CF222E")
+    assert new == '<span style="color:#cf222e">나</span>'
+    t2 = t[:rs] + new + t[re_:]
+    s = t2.index("나")
+    rs, re_, new, a, b = set_color(t2, s, s + 1, "#0969da")  # 이미 색이 있으면 바꾼다
+    assert new == '<span style="color:#0969da">나</span>'
+    t3 = t2[:rs] + new + t2[re_:]
+    s = t3.index("나")
+    rs, re_, new, a, b = set_color(t3, s, s + 1, None)  # 색 지우기
+    assert t3[:rs] + new + t3[re_:] == t
+
+
+def test_set_align_wrap_change_unwrap():
+    from mdeditor.fmt import set_align
+
+    t = "첫 줄\n가운데\n끝"
+    s = t.index("가운데")
+    rs, re_, new, a, b = set_align(t, s, s, "center")
+    t2 = t[:rs] + new + t[re_:]
+    assert t2 == '첫 줄\n<div align="center">\n\n가운데\n\n</div>\n끝'
+    s = t2.index("가운데")
+    rs, re_, new, a, b = set_align(t2, s, s + 3, "right")
+    t3 = t2[:rs] + new + t2[re_:]
+    assert '<div align="right">\n\n가운데\n\n</div>' in t3 and "center" not in t3
+    s = t3.index("가운데")
+    rs, re_, new, a, b = set_align(t3, s, s, "left")  # 왼쪽 = 감싼 것 벗기기
+    assert t3[:rs] + new + t3[re_:] == t
+
+
+def test_image_link():
+    from mdeditor.fmt import image_link
+
+    assert image_link(r"C:\docs\img\a b.png", r"C:\docs") == "![a b](<img/a b.png>)"
+    assert image_link(r"C:\docs\pic.jpg", r"C:\docs") == "![pic](pic.jpg)"
+    assert image_link(r"D:\x\pic.jpg", r"C:\docs") == "![pic](file:///D:/x/pic.jpg)"
+    assert image_link(r"D:\x\p q.jpg", None) == "![p q](file:///D:/x/p%20q.jpg)"

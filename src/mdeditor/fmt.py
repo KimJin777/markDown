@@ -147,3 +147,65 @@ def next_match(spans: list[tuple[int, int]], pos: int, back: bool = False) -> in
     after = [i for i, (s, _) in enumerate(spans) if s >= pos]
     return after[0] if after else 0
 
+
+
+_COLOR_SPAN = r'<span style="color:#[0-9a-fA-F]{6}">'
+_COLOR_FULL = re.compile(_COLOR_SPAN + r"(.*)</span>", re.S)
+_COLOR_BEFORE = re.compile(_COLOR_SPAN + r"$")
+
+
+def set_color(text: str, s: int, e: int, color: str | None) -> Edit:
+    """글자색: <span style="color:#rrggbb">로 감싼다. 이미 색이 있으면 바꾸고, color=None이면 색 지정을 없앤다."""
+    sel = text[s:e]
+    open_tag = f'<span style="color:{color.lower()}">' if color else ""
+    close_tag = "</span>" if color else ""
+    if m := _COLOR_FULL.fullmatch(sel):
+        inner, rs, re_ = m.group(1), s, e
+    elif (m := _COLOR_BEFORE.search(text, 0, s)) and text[e : e + 7] == "</span>":
+        inner, rs, re_ = sel, m.start(), e + 7
+    else:
+        if not color:
+            return s, e, sel, s, e
+        inner, rs, re_ = sel, s, e
+    start = rs + len(open_tag)
+    return rs, re_, open_tag + inner + close_tag, start, start + len(inner)
+
+
+_ALIGN_OPEN = re.compile(r'<div align="(?:left|center|right)">\n\n$')
+_ALIGN_CLOSE = "\n\n</div>"
+
+
+def set_align(text: str, s: int, e: int, align: str) -> Edit:
+    """선택이 걸친 줄(없으면 커서 줄)을 <div align="...">로 감싼다(안의 마크다운은 그대로 그려짐).
+    이미 정렬로 감싸져 있으면 정렬만 바꾸고, align='left'면 감싼 것을 벗긴다(기본이 왼쪽)."""
+    ls = text.rfind("\n", 0, s) + 1
+    end_ref = e - 1 if e > s and text[e - 1] == "\n" else e
+    le = text.find("\n", end_ref)
+    le = len(text) if le == -1 else le
+    body = text[ls:le]
+    rs, re_ = ls, le
+    if (m := _ALIGN_OPEN.search(text, 0, ls)) and text[le : le + len(_ALIGN_CLOSE)] == _ALIGN_CLOSE:
+        rs, re_ = m.start(), le + len(_ALIGN_CLOSE)  # 이미 감싼 것 → 바꾸거나 벗긴다
+    if align == "left":
+        return rs, re_, body, rs, rs + len(body)
+    open_tag = f'<div align="{align}">\n\n'
+    new = open_tag + body + _ALIGN_CLOSE
+    return rs, re_, new, rs + len(open_tag), rs + len(open_tag) + len(body)
+
+
+def image_link(image: str, doc_dir: str | None) -> str:
+    """그림 넣기: 문서 폴더 기준 상대 경로(같은 드라이브일 때), 아니면 file:/// 주소로 ![이름](경로)."""
+    import os
+    from pathlib import Path
+
+    path = None
+    if doc_dir:
+        try:
+            path = os.path.relpath(image, doc_dir).replace("\\", "/")
+        except ValueError:  # 드라이브가 다르면 상대 경로를 만들 수 없다
+            path = None
+    if path is None:  # 절대 경로는 file:/// 주소로(그냥 D:/...는 브라우저가 'd:' 주소로 오해)
+        path = Path(image).as_uri()
+    name = os.path.splitext(os.path.basename(image))[0].replace("[", "").replace("]", "")
+    target = f"<{path}>" if any(c in path for c in " ()") else path  # 빈칸·괄호가 든 경로는 <...>로 감싼다
+    return f"![{name}]({target})"

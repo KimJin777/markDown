@@ -35,6 +35,12 @@ _FLUENT = {
     "sync": (0xE895, INK),  # Sync
     "image": (0xE8B9, INK),  # Picture
     "fullscreen": (0xE740, INK),  # FullScreen
+    "changes": (0xE81C, ACCENT),  # History
+    "color": (0xE790, INK),  # Color
+    "align_left": (0xE8E4, INK),  # AlignLeft
+    "align_center": (0xE8E3, INK),  # AlignCenter
+    "align_right": (0xE8E2, INK),  # AlignRight
+    "insert_image": (0xEB9F, INK),  # PhotoCollection
 }
 
 # 아이콘 글꼴에 없는 것: 글자로 그린다. (글자, 색, 상자 배지 여부)
@@ -120,3 +126,16 @@ def get(name: str) -> QIcon:
         icon = _glyph(name[:1].upper(), INK, False) if name else QIcon()
     _cache[name] = icon
     return icon
+
+
+def swatch(color: str, size: int = 16) -> QIcon:
+    """색 견본 아이콘(글자색 메뉴)."""
+    pix = QPixmap(size, size)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor("#8c959f")))
+    p.setBrush(QColor(color))
+    p.drawRoundedRect(QRectF(1.5, 1.5, size - 3, size - 3), 3, 3)
+    p.end()
+    return QIcon(pix)
