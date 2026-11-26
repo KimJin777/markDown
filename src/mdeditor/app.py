@@ -12,6 +12,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 
 from PySide6.QtCore import QFile, QFileSystemWatcher, QMarginsF, QPoint, QSettings, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (
@@ -64,7 +65,7 @@ from PySide6.QtWidgets import (
 
 from mdeditor import __version__
 from mdeditor.fmt import (
-    blank, find_all, image_link, insert_text, viewer_edit, locate_in_source, next_match, py_to_q, q_to_py, set_align, set_color, set_heading,
+    blank, find_all, image_link, image_target, insert_text, remove_image, viewer_edit, locate_in_source, next_match, py_to_q, q_to_py, set_align, set_color, set_heading,
     set_size, toggle_wrap,
 )
 from mdeditor import autosave, changelog, fileassoc, hwp2md, icons, office2md, pdf2md, shortcut, single, symbols, update
@@ -149,7 +150,7 @@ function setContent(html, lines, changed, y) {
   if (y !== null && y !== undefined) window.scrollTo(0, y);  // 다른 문서로 옮겨 왔으면 그 문서에서 읽던 위치(처음이면 맨 위)
   renderMermaid();
   if (slidesOn()) { slides = contentImages(); if (slides.length) showSlide(Math.min(si, slides.length - 1)); else closeSlides(); }
-  guideH = -1; drawGuide(); applyEditable();
+  guideH = -1; drawGuide(); applyEditable(); lastSnap = null;
 }
 let mermaidRound = 0;
 async function renderMermaid() {
@@ -332,6 +333,38 @@ function applyEditable() {
   c.contentEditable = editOn ? 'true' : 'false';
   c.querySelectorAll('pre.mermaid, .a4-line, .a4-title').forEach(e => e.contentEditable = 'false');
   document.body.classList.toggle('edit-on', editOn);
+}
+// 뷰어에서 Ctrl+Z / Ctrl+Y(Ctrl+Shift+Z): 브라우저 자체 되돌리기 대신 원본의 되돌리기를 쓴다(원본·뷰어 이력이 하나)
+document.addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const k = (e.key || '').toLowerCase();
+  const undo = k === 'z' && !e.shiftKey, redo = k === 'y' || (k === 'z' && e.shiftKey);
+  if (!undo && !redo) return;
+  e.preventDefault(); e.stopPropagation();
+  requestHistory(undo ? 'undo' : 'redo');
+}, true);
+// 아직 원본에 보내지 않은 뷰어 수정이 있으면 먼저 보내고(반영까지 기다린 뒤) 되돌리기를 요청한다
+function requestHistory(kind) {
+  clearTimeout(editTimer);
+  const go = () => {
+    if (awaiting) { setTimeout(go, 30); return; }
+    if (pendingEdits.size) { flushEdits(); setTimeout(go, 30); return; }
+    console.log('__md' + kind + '__');
+  };
+  go();
+}
+// 오른쪽 클릭한 자리의 그림: 그 블록의 줄 범위와 블록 안 몇 번째 그림인지
+function imageAt(x, y) {
+  const el = document.elementFromPoint(x, y);
+  const im = el && el.closest && el.closest('#content img');
+  if (!im) return '';
+  const ts = tops(), i = ts.indexOf(topOf(im));
+  if (i < 0) return '';
+  let h = i; while (h > 0 && !hasLine(ts[h])) h--;
+  let k = i + 1; while (k < ts.length && !hasLine(ts[k])) k++;
+  const imgs = ts.slice(h, k).flatMap(e => e.tagName === 'IMG' ? [e] : Array.from(e.querySelectorAll('img')));
+  return JSON.stringify({ start: hasLine(ts[h]) ? +ts[h].dataset.line : 0, next: k < ts.length ? +ts[k].dataset.line : -1,
+                          ordinal: imgs.indexOf(im), src: im.dataset.mdSrc || '', alt: im.getAttribute('alt') || '' });
 }
 function setEditable(on) { editOn = !!on; applyEditable(); if (!editOn) { pendingEdits.clear(); clearTimeout(editTimer); } }
 const MD_ESC = /([\\`*_\[\]<])/g;
@@ -838,6 +871,7 @@ class PreviewPage(QWebEnginePage):
     yChanged = Signal(float)  # 뷰어 스크롤 위치(px) — 문서마다 읽던 위치를 기억
     edited = Signal(dict)  # 뷰어에서 고친 블록 {start, next, md0, md1}
     editLost = Signal()  # 고친 자리를 잃음(앞뒤 블록이 함께 지워짐) → 원본에서 다시 그린다
+    history = Signal(str)  # 뷰어에서 Ctrl+Z / Ctrl+Y → 'undo' | 'redo'
 
     def javaScriptConsoleMessage(self, level, message: str, line: int, source: str) -> None:  # noqa: N802
         if message.startswith("__mdscroll__ "):
@@ -848,6 +882,8 @@ class PreviewPage(QWebEnginePage):
                 self.edited.emit(json.loads(message[len("__mdedit__ ") :]))
             except ValueError:
                 pass
+        elif message in ("__mdundo__", "__mdredo__"):
+            self.history.emit(message[4:-2])
         elif message == "__mdeditlost__":
             self.editLost.emit()
         elif message.startswith("__mdy__ "):
@@ -1043,6 +1079,9 @@ class MainWindow(QMainWindow):
         self.preview_page.yChanged.connect(self._on_preview_y)
         self.preview_page.edited.connect(self._on_viewer_edit)
         self.preview_page.editLost.connect(self._on_viewer_edit_lost)
+        self.preview_page.history.connect(self._do_history)
+        self.preview.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.preview.customContextMenuRequested.connect(self._preview_menu)
         self.preview_page.escPressed.connect(lambda: self.fullscreen_action.setChecked(False))
         self.preview.loadFinished.connect(self._on_preview_loaded)
 
@@ -1110,6 +1149,13 @@ class MainWindow(QMainWindow):
         act(f, "끝내기", self.close, "Ctrl+Q")
 
         e = self.menuBar().addMenu("편집(&E)")
+        self.undo_action = act(e, "되돌리기\tCtrl+Z", lambda: self.history_clicked("undo"))
+        self.undo_action.setToolTip("방금 고친 것을 되돌립니다 (Ctrl+Z) — 원본·뷰어에서 고친 것 모두")
+        self.redo_action = act(e, "다시 하기\tCtrl+Y", lambda: self.history_clicked("redo"))
+        self.redo_action.setToolTip("되돌린 것을 다시 합니다 (Ctrl+Y)")
+        self.undo_action.setEnabled(False)
+        self.redo_action.setEnabled(False)
+        e.addSeparator()
         act(e, "찾기...", lambda: self.show_find(False), QKeySequence.StandardKey.Find)
         act(e, "바꾸기...", lambda: self.show_find(True), "Ctrl+H")
         act(e, "다음 찾기", lambda: self.find_next(False), "F3")
@@ -1211,6 +1257,8 @@ class MainWindow(QMainWindow):
             (self.close_checked_action, "선택닫기", "close"),
             ("sort", None, None),
             (a_save, "저장", "save"),
+            (self.undo_action, "되돌리기", "undo"),
+            (self.redo_action, "다시 하기", "redo"),
             (None, None, None),
             (a_print, "인쇄", "print"),
             (a_pdf, "PDF로 저장", "pdf"),
@@ -1634,6 +1682,8 @@ class MainWindow(QMainWindow):
         doc.qdoc.setDefaultFont(self.editor.font())
         doc.qdoc.contentsChanged.connect(lambda d=doc: self._refresh_item(d))
         doc.qdoc.contentsChanged.connect(lambda d=doc: self._on_doc_edited(d))
+        doc.qdoc.undoAvailable.connect(lambda _on, d=doc: d is self.current and self._update_history_buttons())
+        doc.qdoc.redoAvailable.connect(lambda _on, d=doc: d is self.current and self._update_history_buttons())
         self.docs.append(doc)
         self._watch(doc)
         self._apply_sort()
@@ -1748,6 +1798,7 @@ class MainWindow(QMainWindow):
         self._show_changes()
         self.render_preview()
         self._update_status()
+        self._update_history_buttons()
 
     # ---------- 상태 표시줄(맨 아래) ----------
     def _build_status(self) -> None:
@@ -2598,6 +2649,117 @@ class MainWindow(QMainWindow):
     def _on_viewer_edit_lost(self) -> None:
         self.statusBar().showMessage("고친 자리를 찾지 못해 원본 기준으로 다시 그렸습니다 — 방금 지운 내용을 확인하세요.", 6000)
         self.render_preview()
+
+    # ---------- 되돌리기·다시 하기(원본·뷰어 공통 이력) ----------
+    def _update_history_buttons(self) -> None:
+        d = self.current
+        ok = d is not None and not d.view_only
+        self.undo_action.setEnabled(bool(ok and d.qdoc.isUndoAvailable()))
+        self.redo_action.setEnabled(bool(ok and d.qdoc.isRedoAvailable()))
+
+    def history_clicked(self, kind: str) -> None:
+        """도구 줄·메뉴의 [되돌리기]·[다시 하기]. 뷰어 편집 중이면 아직 안 보낸 수정을 먼저 보낸 뒤 한다."""
+        if self._viewer_editable():
+            self.preview_page.runJavaScript(f"requestHistory('{kind}');")
+        else:
+            self._do_history(kind)
+
+    def _do_history(self, kind: str) -> None:
+        d = self.current
+        if d is None or d.view_only:
+            return
+        (d.qdoc.undo if kind == "undo" else d.qdoc.redo)()
+        self._update_history_buttons()  # 바뀐 글은 뷰어가 원본 기준으로 다시 그린다(_on_text_changed)
+
+    def _set_text_minimal(self, doc: Doc, new: str) -> None:
+        """본문을 new로 바꾸되 달라진 토막만 고친다(되돌리기 한 번에 취소, 커서·스크롤 덜 흔들림)."""
+        old = doc.qdoc.toPlainText()
+        a = 0
+        while a < min(len(old), len(new)) and old[a] == new[a]:
+            a += 1
+        b = 0
+        while b < min(len(old), len(new)) - a and old[len(old) - 1 - b] == new[len(new) - 1 - b]:
+            b += 1
+        cur = QTextCursor(doc.qdoc)
+        cur.setPosition(py_to_q(old, a))
+        cur.setPosition(py_to_q(old, len(old) - b), QTextCursor.MoveMode.KeepAnchor)
+        cur.insertText(new[a : len(new) - b])
+
+    # ---------- 뷰어 오른쪽 클릭: 복사·되돌리기·그림 삭제 ----------
+    def _preview_menu(self, pos: QPoint) -> None:
+        z = self.preview.zoomFactor() or 1.0
+        self.preview_page.runJavaScript(
+            f"imageAt({pos.x() / z}, {pos.y() / z})", 0, lambda info: self._show_preview_menu(pos, info or "")
+        )
+
+    def _show_preview_menu(self, pos: QPoint, info: str) -> None:
+        menu = QMenu(self)
+        d = self.current
+        editable_doc = d is not None and d.kind == "md" and not d.view_only
+        if editable_doc:
+            menu.addAction(icons.get("undo"), "되돌리기 (Ctrl+Z)", lambda: self.history_clicked("undo")).setEnabled(self.undo_action.isEnabled())
+            menu.addAction(icons.get("redo"), "다시 하기 (Ctrl+Y)", lambda: self.history_clicked("redo")).setEnabled(self.redo_action.isEnabled())
+            menu.addSeparator()
+        menu.addAction("복사 (Ctrl+C)", lambda: self.preview_page.triggerAction(QWebEnginePage.WebAction.Copy))
+        menu.addAction("모두 선택 (Ctrl+A)", lambda: self.preview_page.triggerAction(QWebEnginePage.WebAction.SelectAll))
+        if info and editable_doc:
+            data = json.loads(info)
+            menu.addSeparator()
+            menu.addAction(icons.get("delete"), "그림 삭제(문서에서 빼기)", lambda: self.delete_image(data, with_file=False))
+            menu.addAction("그림 삭제 + 그림 파일도 휴지통으로...", lambda: self.delete_image(data, with_file=True))
+        elif d is not None and d.is_image and d.path is not None:
+            menu.addSeparator()
+            menu.addAction(icons.get("delete"), "이 그림 파일 삭제(휴지통으로)...", lambda: self.delete_files([d]))
+        menu.exec(self.preview.mapToGlobal(pos))
+
+    def _image_file(self, doc: Doc, target: str) -> Path | None:
+        """그림 경로 글(상대 경로·file:/// 주소) → 실제 파일. 인터넷 주소면 None."""
+        if not target:
+            return None
+        if target.lower().startswith("file:"):
+            return Path(QUrl(target).toLocalFile())
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target) and not re.match(r"^[a-zA-Z]:[\\/]", target):
+            return None  # http: 등
+        base = doc.base_dir
+        f = Path(unquote(target))
+        return f if f.is_absolute() else (base / f if base else None)
+
+    def delete_image(self, data: dict, with_file: bool = False) -> None:
+        """뷰어에서 오른쪽 클릭한 그림을 원본에서 뺀다(Ctrl+Z로 되살림). with_file이면 그림 파일도 휴지통으로."""
+        doc = self.current
+        if doc is None or doc.view_only or doc.kind != "md":
+            return
+        text = doc.qdoc.toPlainText()
+        r = remove_image(text, int(data.get("start", 0)), int(data.get("next", -1)), int(data.get("ordinal", 0)))
+        if r is None:
+            self.statusBar().showMessage("원본에서 그 그림을 찾지 못했습니다 — 원본 창에서 지워 주세요.", 6000)
+            return
+        new, removed = r
+        target = image_target(removed)
+        img_file = self._image_file(doc, target) if with_file else None
+        if with_file:
+            if img_file is None or not img_file.exists():
+                QMessageBox.information(self, "그림 삭제", f"그림 파일을 찾지 못했습니다(인터넷 그림이거나 이미 없음):\n{target}\n\n문서에서만 뺍니다.")
+                img_file = None
+            else:
+                others = [m for m in re.finditer(re.escape(target), new)]
+                warn = f"\n\n※ 이 문서의 다른 곳({len(others)}곳)에서도 같은 그림을 씁니다 — 그 자리는 그림이 안 보이게 됩니다." if others else ""
+                ok = QMessageBox.question(
+                    self, "그림 삭제",
+                    f"문서에서 그림을 빼고, 그림 파일도 휴지통으로 보낼까요?\n\n{img_file}{warn}\n\n파일은 휴지통에서 되살릴 수 있습니다.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel,
+                )
+                if ok != QMessageBox.StandardButton.Yes:
+                    return
+        self._set_text_minimal(doc, new)
+        msg = f"그림을 문서에서 뺐습니다: {target or removed} — 되돌리기(Ctrl+Z)로 되살릴 수 있습니다."
+        if img_file is not None:
+            res = QFile.moveToTrash(str(img_file))
+            if (res[0] if isinstance(res, tuple) else bool(res)):
+                msg = f"그림을 문서에서 빼고 파일을 휴지통으로 보냈습니다: {img_file.name}"
+            else:
+                QMessageBox.warning(self, "그림 삭제", f"그림 파일을 지우지 못했습니다(다른 프로그램이 쓰는 중일 수 있음).\n{img_file}")
+        self.statusBar().showMessage(msg, 6000)
 
     def _on_preview_y(self, y: float) -> None:
         """뷰어 스크롤 위치를 지금 문서에 적어 둔다(다른 문서를 보다 돌아오면 여기로)."""

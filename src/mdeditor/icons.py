@@ -42,6 +42,9 @@ _FLUENT = {
     "align_right": (0xE8E2, INK),  # AlignRight
     "insert_image": (0xEB9F, INK),  # PhotoCollection
     "edit": (0xE70F, ACCENT),  # Edit
+    "undo": (0xE7A7, INK),  # Undo
+    "redo": (0xE7A6, INK),  # Redo
+    "delete": (0xE74D, "#cf222e"),  # Delete
 }
 
 # 아이콘 글꼴에 없는 것: 글자로 그린다. (글자, 색, 상자 배지 여부)

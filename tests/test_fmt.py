@@ -168,3 +168,26 @@ def test_viewer_edit_keeps_star_list_markers():
     assert new == "* 하나\n* 둘셋\n\n끝\n"
     new, _ = _apply(t, 0, 3, "- 하나\n- 둘", "- 하나 고침\n- 둘")
     assert new == "* 하나 고침\n* 둘\n\n끝\n"
+
+
+def test_remove_image_whole_line_and_inline():
+    from mdeditor.fmt import image_target, remove_image
+
+    t = "# 제목\n\n![가](a.png)\n\n글 ![나](<b c.png> \"제목\") 뒤\n\n끝\n"
+    new, removed = remove_image(t, 2, 4, 0)
+    assert removed == "![가](a.png)" and new == "# 제목\n\n글 ![나](<b c.png> \"제목\") 뒤\n\n끝\n"
+    s = new.split("\n").index('글 ![나](<b c.png> "제목") 뒤')
+    new2, removed2 = remove_image(new, s, s + 2, 0)
+    assert new2 == "# 제목\n\n글  뒤\n\n끝\n" and image_target(removed2) == "b c.png"
+    assert remove_image(t, 0, 1, 0) is None  # 그 블록에 그림 없음
+    t3 = 'x\n\n<img src="p.png" width="50">\n\ny'
+    new3, r3 = remove_image(t3, 2, 4, 0)
+    assert new3 == "x\n\ny" and image_target(r3) == "p.png"
+
+
+def test_remove_image_ordinal_in_block():
+    from mdeditor.fmt import remove_image
+
+    t = "![1](1.png) ![2](2.png)\n"
+    new, removed = remove_image(t, 0, -1, 1)
+    assert removed == "![2](2.png)" and new == "![1](1.png) \n"

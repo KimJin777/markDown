@@ -279,3 +279,39 @@ def viewer_edit(text: str, start: int, nxt: int, md0: str, md1: str) -> tuple[in
         tail = "\n\n"
     repl = new_core + tail
     return s_char, e_char, repl, repl.count("\n") - segment.count("\n")
+
+
+_IMAGE_MD = re.compile(r'!\[(?:[^\]\\]|\\.)*\]\((?:<[^>\n]*>|[^)\s]*)(?:\s+"[^"\n]*")?\s*\)|<img\b[^>]*>', re.I)
+
+
+def remove_image(text: str, start: int, nxt: int, ordinal: int) -> tuple[str, str] | None:
+    """start~nxt(다음 블록 시작 줄, -1이면 끝) 줄 안의 ordinal번째(0부터) 그림(![..](..) 또는 <img>)을 원본에서 뺀다.
+    그 줄에 그림만 있었으면 줄도 지우고 빈 줄이 세 줄 이상 겹치지 않게 한다. 돌려주는 것: (새 글, 뺀 그림 글) / 못 찾으면 None."""
+    lines = text.split("\n")
+    total = len(lines)
+    nxt = total if nxt < 0 or nxt > total else nxt
+    s_char = sum(len(ln) + 1 for ln in lines[:start])
+    e_char = len(text) if nxt >= total else sum(len(ln) + 1 for ln in lines[:nxt])
+    found = list(_IMAGE_MD.finditer(text, s_char, e_char))
+    if not (0 <= ordinal < len(found)):
+        return None
+    m = found[ordinal]
+    a, b = m.span()
+    ls = text.rfind("\n", 0, a) + 1
+    le = text.find("\n", b)
+    le = len(text) if le == -1 else le
+    if not (text[ls:a] + text[b:le]).strip():  # 그 줄에 그림만 있었다 → 줄째 지운다
+        a, b = ls, min(le + 1, len(text))
+        # 지운 줄 앞뒤가 모두 빈 줄이면 빈 줄 하나만 남긴다(문서의 다른 곳 빈 줄은 건드리지 않음)
+        if (ls == 0 or text[:ls].endswith("\n\n")) and text[b : b + 1] == "\n":
+            b += 1
+    return text[:a] + text[b:], m.group(0)
+
+
+def image_target(md_image: str) -> str:
+    """![..](경로 "제목") 또는 <img src="경로">에서 경로만."""
+    m = re.match(r'!\[(?:[^\]\\]|\\.)*\]\((?:<([^>\n]*)>|([^)\s]*))', md_image)
+    if m:
+        return m.group(1) if m.group(1) is not None else m.group(2)
+    m = re.search(r'src\s*=\s*["\']([^"\']*)["\']', md_image, re.I)
+    return m.group(1) if m else ""
