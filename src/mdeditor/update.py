@@ -1,7 +1,7 @@
 """업데이트 확인·자동 업데이트(도움말 → 업데이트 확인).
 
 GitHub 저장소 main의 pyproject.toml 버전과 지금 버전을 비교한다. 새 버전이 있으면
-mdEditor를 닫은 뒤 별도 창(명령 창)에서 `uv tool upgrade markdown-editor`를 돌리고 다시 켠다
+mdEditor를 닫은 뒤 별도 창(명령 창)에서 `uv tool upgrade --python 3.13 markdown-editor`를 돌리고 다시 켠다
 (켜져 있는 동안에는 파일이 잠겨 업그레이드가 실패하므로).
 """
 
@@ -22,6 +22,9 @@ REPO = "KimJin777/markDown"
 RAW = f"https://raw.githubusercontent.com/{REPO}/main"
 GIT_URL = f"git+https://github.com/{REPO}"
 PACKAGE = "markdown-editor"
+# uv tool은 requires-python과 상관없이 기본 파이썬(3.14 등)을 고를 수 있다. 의존성(lxml 등)에
+# 3.14용 Windows 휠이 없으면 C 빌드를 시도하다 실패하므로, 휠이 있는 3.13으로 고정한다.
+PYTHON = "3.13"
 
 
 def _get(url: str, timeout: float) -> str:
@@ -89,10 +92,10 @@ def updater_script(uv: Path, pid: int, relaunch: Path | None) -> str:
         "timeout /t 2 /nobreak >nul\r\n"
         "echo.\r\n"
         "echo 새 버전을 받는 중... (잠시 걸릴 수 있습니다)\r\n"
-        f'call "{uv}" tool upgrade {PACKAGE}\r\n'
+        f'call "{uv}" tool upgrade --python {PYTHON} {PACKAGE}\r\n'
         "if errorlevel 1 (\r\n"
         "  echo 업그레이드가 안 되어 다시 설치합니다...\r\n"
-        f'  call "{uv}" tool install --force {GIT_URL}\r\n'
+        f'  call "{uv}" tool install --force --python {PYTHON} {GIT_URL}\r\n'
         ")\r\n"
         "if errorlevel 1 (\r\n"
         "  echo.\r\n"

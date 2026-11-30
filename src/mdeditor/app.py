@@ -3181,7 +3181,7 @@ class MainWindow(QMainWindow):
             f"<h3>mdEditor v{__version__}</h3>"
             "<p>Windows용 마크다운 편집기 — [파일 목록 | 원본 | 뷰어]</p>"
             "<p><a href='https://github.com/KimJin777/markDown'>github.com/KimJin777/markDown</a></p>"
-            "<p>업데이트: <code>uv tool upgrade markdown-editor</code></p>"
+            "<p>업데이트: <code>uv tool upgrade --python 3.13 markdown-editor</code></p>"
             "<p>라이선스: GNU AGPL v3.0 이상</p>",
         )
 
@@ -3333,7 +3333,7 @@ class MainWindow(QMainWindow):
         how = {
             "exe": f"실행 파일 배포본은 저장소에서 새로 받아 주세요:<br>https://github.com/{update.REPO}",
             "dev": "개발용 실행입니다. 저장소에서 git pull 하세요.",
-        }.get(kind, f"mdEditor를 닫고 PowerShell에서 실행하세요:<br><code>uv tool upgrade {update.PACKAGE}</code>")
+        }.get(kind, f"mdEditor를 닫고 PowerShell에서 실행하세요:<br><code>uv tool upgrade --python {update.PYTHON} {update.PACKAGE}</code>")
         box.setInformativeText(notes_html + f"<p>{how}</p>")
         box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
         box.exec()

@@ -39,7 +39,7 @@ def test_updater_script_upgrades(tmp_path: Path):
     uv, log = _fake_uv(tmp_path, fail_upgrade=False)
     _run_script(tmp_path, uv)
     lines = log.read_text(encoding="utf-8").split("\n")
-    assert lines[0].strip() == "tool upgrade markdown-editor"
+    assert lines[0].strip() == "tool upgrade --python 3.13 markdown-editor"
     assert "install" not in log.read_text(encoding="utf-8")
 
 
@@ -48,5 +48,5 @@ def test_updater_script_reinstalls_when_upgrade_fails(tmp_path: Path):
     uv, log = _fake_uv(tmp_path, fail_upgrade=True)
     _run_script(tmp_path, uv)
     text = log.read_text(encoding="utf-8")
-    assert "tool upgrade markdown-editor" in text
-    assert "tool install --force git+https://github.com/KimJin777/markDown" in text
+    assert "tool upgrade --python 3.13 markdown-editor" in text
+    assert "tool install --force --python 3.13 git+https://github.com/KimJin777/markDown" in text
