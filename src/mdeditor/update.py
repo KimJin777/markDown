@@ -79,42 +79,103 @@ def find_uv() -> Path | None:
     return None
 
 
-def updater_script(uv: Path, pid: int, relaunch: Path | None) -> str:
-    """mdEditor(pid)가 끝나길 기다렸다가 업그레이드하고 다시 켜는 명령 창 스크립트(.cmd)."""
-    again = f'start "" "{relaunch}"\r\n' if relaunch else ""
-    return (
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        "title mdEditor 업데이트\r\n"
-        "echo mdEditor가 닫히기를 기다리는 중...\r\n"
-        ":wait\r\n"
-        f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n'
-        "timeout /t 2 /nobreak >nul\r\n"
-        "echo.\r\n"
-        "echo 새 버전을 받는 중... (잠시 걸릴 수 있습니다)\r\n"
-        f'call "{uv}" tool upgrade --python {PYTHON} {PACKAGE}\r\n'
-        "if errorlevel 1 (\r\n"
-        "  echo 업그레이드가 안 되어 다시 설치합니다...\r\n"
-        f'  call "{uv}" tool install --force --python {PYTHON} {GIT_URL}\r\n'
-        ")\r\n"
-        "if errorlevel 1 (\r\n"
-        "  echo.\r\n"
-        "  echo 업데이트하지 못했습니다. 위 메시지를 확인하세요.\r\n"
-        "  pause\r\n"
-        "  exit /b 1\r\n"
-        ")\r\n"
-        "echo.\r\n"
-        "echo 업데이트를 마쳤습니다. mdEditor를 다시 켭니다.\r\n"
-        f"{again}"
-        "timeout /t 3 >nul\r\n"
-        'del "%~f0"\r\n'
-    )
+BACKUP_SUFFIX = ".bak-update"
+
+
+def updater_script(
+    uv: Path, pid: int, relaunch: Path | None, tool_dir: Path | None = None, bin_exe: Path | None = None
+) -> str:
+    """mdEditor(pid)가 끝나길 기다렸다가 업그레이드하고 다시 켜는 명령 창 스크립트(.cmd).
+
+    upgrade가 안 되면 `install --force`로 다시 까는데, 이것이 실패하면 uv가 기존 설치까지 지운다.
+    그래서 다시 깔기 전에 설치 폴더(tool_dir)를 옆으로 옮기고 실행 명령(bin_exe)을 복사해 두었다가,
+    실패하면 그대로 되돌려 예전 버전을 계속 쓸 수 있게 한다(옮기기가 안 되면 다시 깔지 않는다).
+    """
+    L: list[str] = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "title mdEditor 업데이트",
+        "echo mdEditor가 닫히기를 기다리는 중...",
+        ":wait",
+        f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul && (timeout /t 1 /nobreak >nul & goto wait)',
+        "timeout /t 2 /nobreak >nul",
+        "echo.",
+        "echo 새 버전을 받는 중... (잠시 걸릴 수 있습니다)",
+        f'call "{uv}" tool upgrade --python {PYTHON} {PACKAGE}',
+        "if not errorlevel 1 goto done",
+        "echo.",
+        "echo 업그레이드가 안 되어 다시 설치합니다... (지금 설치는 보관해 둡니다)",
+    ]
+    if tool_dir:
+        L += [
+            f'set "TOOL={tool_dir}"',
+            f'set "TOOLBAK={tool_dir}{BACKUP_SUFFIX}"',
+            'if exist "%TOOLBAK%" rd /s /q "%TOOLBAK%"',
+            'if exist "%TOOL%" move "%TOOL%" "%TOOLBAK%" >nul || goto keep',
+        ]
+    if bin_exe:
+        L += [
+            f'set "BIN={bin_exe}"',
+            f'set "BINBAK={bin_exe}{BACKUP_SUFFIX}"',
+            'if exist "%BIN%" copy /y "%BIN%" "%BINBAK%" >nul',
+        ]
+    L += [
+        f'call "{uv}" tool install --force --python {PYTHON} {GIT_URL}',
+        "if errorlevel 1 goto restore",
+    ]
+    if tool_dir:
+        L.append('if exist "%TOOLBAK%" rd /s /q "%TOOLBAK%"')
+    if bin_exe:
+        L.append('if exist "%BINBAK%" del "%BINBAK%"')
+    L += [
+        "goto done",
+        ":restore",
+        "echo.",
+        "echo 새 버전 설치에 실패해 예전 설치로 되돌립니다...",
+    ]
+    if tool_dir:
+        L += [
+            'if exist "%TOOLBAK%" (',
+            '  if exist "%TOOL%" rd /s /q "%TOOL%"',
+            '  move "%TOOLBAK%" "%TOOL%" >nul',
+            ")",
+        ]
+    if bin_exe:
+        L += ['if exist "%BINBAK%" (copy /y "%BINBAK%" "%BIN%" >nul & del "%BINBAK%")']
+    L += [
+        ":keep",
+        "echo.",
+        "echo 업데이트하지 못했습니다. 예전 버전은 그대로 쓸 수 있습니다. 위 메시지를 확인하세요.",
+        "pause",
+    ]
+    if relaunch:
+        L.append(f'start "" "{relaunch}"')
+    L += [
+        'del "%~f0" & exit /b 1',
+        ":done",
+        "echo.",
+        "echo 업데이트를 마쳤습니다. mdEditor를 다시 켭니다.",
+    ]
+    if relaunch:
+        L.append(f'start "" "{relaunch}"')
+    L += ["timeout /t 3 >nul", 'del "%~f0"']
+    return "\r\n".join(L) + "\r\n"
+
+
+def _bin_exe() -> Path | None:
+    """uv tool이 만든 실행 명령(~/.local/bin/mdEditor.exe). 설치 폴더 안의 것은 빼고."""
+    found = shutil.which("mdEditor")
+    if not found:
+        return None
+    exe = Path(found).resolve()
+    return None if Path(sys.prefix).resolve() in exe.parents else exe
 
 
 def start_updater(uv: Path, relaunch: Path | None) -> None:
     """업데이트 명령 창을 띄운다(이 프로그램이 끝난 뒤 일을 시작한다)."""
+    tool_dir = Path(sys.prefix) if install_kind() == "uv" else None
     fd, path = tempfile.mkstemp(prefix="mdEditor-update-", suffix=".cmd")
     with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-        f.write(updater_script(uv, os.getpid(), relaunch))
+        f.write(updater_script(uv, os.getpid(), relaunch, tool_dir, _bin_exe()))
     flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     subprocess.Popen(["cmd.exe", "/c", path], creationflags=flags, close_fds=True, cwd=str(Path.home()))
