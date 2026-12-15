@@ -76,3 +76,10 @@ def test_csv_small_table_unchanged_info():
 
     out = render.render_csv("a,b\n1,2\n")
     assert "1줄 × 2칸" in out and "표시" not in out
+
+
+def test_csv_long_header_is_cut_too():
+    from mdeditor import render
+
+    out = render.render_csv("나" * 400 + ",b\n1,2\n")
+    assert "나" * 301 not in out and "(전체 400자)" in out

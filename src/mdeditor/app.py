@@ -31,7 +31,7 @@ from PySide6.QtGui import (
     QTextDocument,
 )
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter
-from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineScript, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication,
@@ -66,7 +66,8 @@ from PySide6.QtWidgets import (
 from mdeditor import __version__
 
 # 뷰어가 본문을 갈아 끼울 때마다 버린 표·글이 GC가 돌 때까지 수백 MB씩 쌓인다(928KB CSV 한 번에 약 200MB).
-# gc()를 쓸 수 있게 해 두고 큰 본문을 바꾼 뒤 바로 치운다(setContent). 내장 Chrome이 켜지기 전에 넣어야 한다.
+# gc()를 쓸 수 있게 해 두고 큰 본문을 바꾼 뒤 바로 치운다(_send_body). 내장 Chrome이 켜지기 전에 넣어야 한다.
+# 문서 속 스크립트가 gc()를 부르지 못하게 페이지 쪽 gc는 지우고(PREVIEW_JS 맨 앞), 따로 떨어진 세계(ApplicationWorld)에서만 부른다.
 if "--expose-gc" not in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", ""):
     os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "") + " --js-flags=--expose-gc").strip()
 from mdeditor.fmt import (
@@ -145,6 +146,7 @@ body.slides-on { overflow: hidden; }
     <span class="s-help">← → 넘기기 · Esc 닫기 · F11 전체 화면</span><span class="s-close" title="닫기 (Esc)">✕</span></div>
 </div>
 <script>
+window.gc = undefined;  // (지울 수 없는 속성이라 덮어씀) 문서 속 스크립트(<img onerror> 등)가 gc를 부르지 못하게. 치우기는 프로그램이 따로 떨어진 세계에서 한다
 let quietUntil = 0;  // 프로그램이 움직인 스크롤은 편집기로 되돌려 보내지 않는다(서로 밀고 당기기 방지)
 const hush = () => { quietUntil = Date.now() + 200; };
 const blocks = () => Array.from(document.querySelectorAll('#content [data-line]'))
@@ -152,7 +154,6 @@ const blocks = () => Array.from(document.querySelectorAll('#content [data-line]'
 let totalLines = 1;  // 원본 줄 수(줄 표시가 없는 보기에서 비율 스크롤에 씀)
 function setContent(html, lines, changed, y) {
   hush(); totalLines = lines || 1; document.getElementById('content').innerHTML = html; buildToc(); markChanged(changed || []);
-  if (html.length > 100000 && typeof gc === 'function') setTimeout(gc, 300);  // 버린 본문을 바로 치운다(안 하면 수 GB까지 쌓임)
   if (y !== null && y !== undefined) window.scrollTo(0, y);  // 다른 문서로 옮겨 왔으면 그 문서에서 읽던 위치(처음이면 맨 위)
   renderMermaid();
   if (slidesOn()) { slides = contentImages(); if (slides.length) showSlide(Math.min(si, slides.length - 1)); else closeSlides(); }
@@ -539,6 +540,16 @@ function flushEdits() {
   awaiting = true;
   console.log('__mdedit__ ' + JSON.stringify({ start: first.start, next: first.next, md0: first.md0, md1 }));
 }
+// 뷰어를 새로 만들기 전: 아직 원본에 보내지 않은 수정을 다 보내고(반영까지 기다린 뒤) 지금 스크롤 위치를 알린다
+function prepareRecycle() {
+  clearTimeout(editTimer);
+  const go = () => {
+    if (awaiting) { setTimeout(go, 30); return; }
+    if (pendingEdits.size) { flushEdits(); setTimeout(go, 30); return; }
+    console.log('__mdrecycle__ ' + window.scrollY);
+  };
+  go();
+}
 // 원본이 반영됨: next 줄부터 뒤 블록 번호를 delta만큼 민다
 function editApplied(start, next, delta) {
   awaiting = false;
@@ -907,6 +918,7 @@ class PreviewPage(QWebEnginePage):
     edited = Signal(dict)  # 뷰어에서 고친 블록 {start, next, md0, md1}
     editLost = Signal()  # 고친 자리를 잃음(앞뒤 블록이 함께 지워짐) → 원본에서 다시 그린다
     history = Signal(str)  # 뷰어에서 Ctrl+Z / Ctrl+Y → 'undo' | 'redo'
+    recycleReady = Signal(float)  # 새로 만들 준비 끝(뷰어 수정을 다 보냄): 그때의 스크롤 위치(px)
 
     def javaScriptConsoleMessage(self, level, message: str, line: int, source: str) -> None:  # noqa: N802
         if message.startswith("__mdscroll__ "):
@@ -921,6 +933,8 @@ class PreviewPage(QWebEnginePage):
             self.history.emit(message[4:-2])
         elif message == "__mdeditlost__":
             self.editLost.emit()
+        elif message.startswith("__mdrecycle__ "):
+            self.recycleReady.emit(float(message.split()[1]))
         elif message.startswith("__mdy__ "):
             self.yChanged.emit(float(message.split()[1]))
         elif message == "__mdesc__":
@@ -982,6 +996,7 @@ class MainWindow(QMainWindow):
         self.current: Doc | None = None
         self.untitled_count = 0
         self._preview_ready = False
+        self._recycling = False  # 뷰어를 새로 만들려고 뷰어 수정을 보내는 중
         self._pdf2md: PdfToMdWorker | None = None  # PDF→마크다운 바꾸는 중인 일
         self._print_jobs: list[QWebEngineView] = []  # 인쇄·PDF가 끝날 때까지 살려 둘 화면 밖 뷰
         self._from_preview = False  # 뷰어 스크롤을 편집기에 옮기는 중(되돌려 보내지 않음)
@@ -2413,6 +2428,7 @@ class MainWindow(QMainWindow):
         p.editLost.connect(self._on_viewer_edit_lost)
         p.history.connect(self._do_history)
         p.escPressed.connect(lambda: self.fullscreen_action.setChecked(False))
+        p.recycleReady.connect(self._on_recycle_ready)
 
     def _load_preview_shell(self) -> None:
         self.preview.setHtml(
@@ -2420,8 +2436,15 @@ class MainWindow(QMainWindow):
             QUrl.fromLocalFile(str(Path.home()) + "/"),
         )
 
+    def _on_recycle_ready(self, y: float) -> None:
+        """뷰어 수정을 원본에 다 넣었다: 방금 보던 위치를 적어 두고 새로 만든다."""
+        if self.current is not None and self._shown_doc is self.current:
+            self.current.view_y = y
+        self._recycle_preview()
+
     def _recycle_preview(self) -> None:
         """뷰어 프로세스가 너무 커졌다: 페이지를 새로 만들어 비운다. 다 읽히면 지금 문서를 보던 위치로 다시 그린다."""
+        self._recycling = False
         old = self.preview_page
         self._preview_ready = False
         self._shown_doc = None  # 새 페이지에서는 문서에 적어 둔 읽던 위치(view_y)로 간다
@@ -2562,8 +2585,12 @@ class MainWindow(QMainWindow):
         worker.deleteLater()
 
     def _send_body(self, body: str) -> None:
-        if process_private_mb(self.preview_page.renderProcessPid()) > PREVIEW_MEM_LIMIT_MB:
-            self._recycle_preview()  # 다 읽히면(_on_preview_loaded) 다시 그린다
+        if self._recycling:  # 새로 만들 준비 중: 다 읽히면(_on_preview_loaded) 다시 그린다
+            return
+        # 새로 만든 뒤 첫 그리기는 재지 않는다(문서 하나로 한도를 넘으면 끝없이 새로 만들게 되므로)
+        if self._shown_doc is not None and process_private_mb(self.preview_page.renderProcessPid()) > PREVIEW_MEM_LIMIT_MB:
+            self._recycling = True  # 아직 원본에 안 보낸 뷰어 수정을 먼저 보내게 한다 → _on_recycle_ready
+            self.preview_page.runJavaScript("prepareRecycle()")
             return
         lines = self.current.qdoc.blockCount()
         changed = json.dumps(self.current.changed_lines)
@@ -2576,6 +2603,11 @@ class MainWindow(QMainWindow):
             f"setGuide({guide}, {json.dumps(self.current.name)}); editOn = {editable}; "
             f"setContent({json.dumps(body)}, {lines}, {changed}, {y});"
         )
+        if len(body) > 100_000:  # 버린 본문을 바로 치운다(안 하면 수 GB까지 쌓임). 문서 스크립트가 닿지 않는 세계에서
+            page_ = self.preview_page
+            QTimer.singleShot(
+                300, lambda: page_.runJavaScript("typeof gc === 'function' && gc()", QWebEngineScript.ScriptWorldId.ApplicationWorld)
+            )
         self.sync_scroll()
 
     def _show_pdf(self, path: Path, reload: bool = False) -> None:

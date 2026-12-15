@@ -295,7 +295,7 @@ def render_csv(text: str, tsv: bool = False) -> str:
 
     thead = (
         f"<tr data-line='{head_line}'><th>#</th>"
-        + "".join(f"<th class='{col[i]}'>{html.escape(c)}</th>" for i, c in enumerate(head))
+        + "".join(f"<th class='{col[i]}'>{cell(c)}</th>" for i, c in enumerate(head))
         + "</tr>"
     )
     tbody = "".join(
