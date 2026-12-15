@@ -239,7 +239,11 @@ table.csv thead th { position: sticky; top: 0; background: #eaeef2; z-index: 1; 
 table.csv td.idx { color: #8c959f; text-align: right; }
 table.csv td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .csv-info { color: #59636e; font-size: 13px; margin: 0 0 .6em; }
+table.csv .cut { color: #8c959f; }
 """ + "".join(f"table.csv .c{i} {{ color: {c}; }}\n" for i, c in enumerate(CSV_COLORS))
+# 큰 표는 미리보기에서만 줄이고 긴 칸은 자른다(원본은 그대로). 표 전체를 그리면 내장 Chrome이 수 GB를 쓴다.
+CSV_MAX_ROWS = 500
+CSV_CELL_MAX = 300
 _NUM = re.compile(r"^[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?%?$")
 
 
@@ -274,21 +278,34 @@ def render_csv(text: str, tsv: bool = False) -> str:
     head = head + [""] * (width - len(head))
     col = [f"c{i % len(CSV_COLORS)}" for i in range(width)]  # 열마다 글자색을 다르게(보기 편하게)
 
+    cut = 0
+
+    def cell(c: str) -> str:
+        nonlocal cut
+        if len(c) <= CSV_CELL_MAX:
+            return html.escape(c)
+        cut += 1
+        return f"{html.escape(c[:CSV_CELL_MAX])}<span class='cut'>… (전체 {len(c):,}자)</span>"
+
     def cells(r: list[str]) -> str:
         r = r + [""] * (width - len(r))
         return "".join(
-            f"<td class='{col[i]}{' num' if _NUM.match(c.strip()) else ''}'>{html.escape(c)}</td>" for i, c in enumerate(r)
+            f"<td class='{col[i]}{' num' if _NUM.match(c.strip()) else ''}'>{cell(c)}</td>" for i, c in enumerate(r)
         )
 
     thead = (
         f"<tr data-line='{head_line}'><th>#</th>"
-        + "".join(f"<th class='{col[i]}'>{html.escape(c)}</th>" for i, c in enumerate(head))
+        + "".join(f"<th class='{col[i]}'>{cell(c)}</th>" for i, c in enumerate(head))
         + "</tr>"
     )
-    tbody = "".join(f"<tr data-line='{ln}'><td class='idx'>{i}</td>{cells(r)}</tr>" for i, (ln, r) in enumerate(body, 1))
+    tbody = "".join(
+        f"<tr data-line='{ln}'><td class='idx'>{i}</td>{cells(r)}</tr>" for i, (ln, r) in enumerate(body[:CSV_MAX_ROWS], 1)
+    )
     name = {",": "쉼표", "\t": "탭", ";": "세미콜론", "|": "세로줄"}.get(sep, repr(sep))
+    rows_info = f"{len(body):,}줄 중 {CSV_MAX_ROWS}줄 표시" if len(body) > CSV_MAX_ROWS else f"{len(body)}줄"
+    cut_info = f" · 긴 칸 {cut:,}개는 앞 {CSV_CELL_MAX}자만 표시(원본은 그대로)" if cut else ""
     return (
-        f"<style>{JSON_CSS}{CSV_CSS}</style><p class='csv-info'>{len(body)}줄 × {width}칸 · 구분: {name}</p>"
+        f"<style>{JSON_CSS}{CSV_CSS}</style><p class='csv-info'>{rows_info} × {width}칸 · 구분: {name}{cut_info}</p>"
         f"<table class='csv'><thead>{thead}</thead><tbody>{tbody}</tbody></table>"
     )
 

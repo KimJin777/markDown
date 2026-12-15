@@ -1,7 +1,9 @@
 from pathlib import Path
 
 from mdeditor import autosave
-from mdeditor.app import render_delay
+import os
+
+from mdeditor.app import process_private_mb, render_delay
 
 
 def test_snapshot_roundtrip(tmp_path: Path):
@@ -30,4 +32,10 @@ def test_read_snapshot_missing_or_broken(tmp_path: Path):
 def test_render_delay_grows_with_size():
     assert render_delay(1_000) == 150
     assert render_delay(100_000) == 300
-    assert render_delay(500_000) == 600
+    assert render_delay(300_000) == 600
+    assert render_delay(600_000) == 1500  # 큰 CSV: 뷰어가 한 번 갈아 끼우는 데 0.5~0.8초
+
+
+def test_process_private_mb_reads_own_process():
+    assert process_private_mb(os.getpid()) > 0
+    assert process_private_mb(0) == 0

@@ -58,3 +58,28 @@ def test_image_kind_and_view(tmp_path: Path):
     assert "<img src='" in html and html.count("file:///") == 1 and "?r=123" in html  # 파일 주소 + 새로 읽기 표
     assert "alt='그림 1.png'" in html
     assert render_any("그림 1.png", tmp_path, "image").count("?r=") == 0  # 인쇄용은 새로 읽기 표 없음
+
+
+def test_csv_preview_caps_rows_and_long_cells():
+    from mdeditor import render
+
+    text = "a,b\n" + "".join(f"{i},{'가' * (600 if i == 1 else 3)}\n" for i in range(1, 801))
+    out = render.render_csv(text)
+    assert "800줄 중 500줄 표시" in out
+    assert out.count("<tr data-line=") == 501  # 머리글 + 500줄
+    assert "긴 칸 1개는 앞 300자만 표시" in out and "(전체 600자)" in out
+    assert "가" * 301 not in out
+
+
+def test_csv_small_table_unchanged_info():
+    from mdeditor import render
+
+    out = render.render_csv("a,b\n1,2\n")
+    assert "1줄 × 2칸" in out and "표시" not in out
+
+
+def test_csv_long_header_is_cut_too():
+    from mdeditor import render
+
+    out = render.render_csv("나" * 400 + ",b\n1,2\n")
+    assert "나" * 301 not in out and "(전체 400자)" in out
