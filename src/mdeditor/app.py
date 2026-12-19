@@ -22,6 +22,7 @@ from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QFont,
+    QGuiApplication,
     QIcon,
     QKeySequence,
     QPageLayout,
@@ -41,6 +42,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QGridLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -71,7 +73,7 @@ from mdeditor import __version__
 if "--expose-gc" not in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", ""):
     os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "") + " --js-flags=--expose-gc").strip()
 from mdeditor.fmt import (
-    blank, find_all, image_link, image_target, insert_block, insert_text, remove_image, viewer_edit, locate_in_source, next_match, py_to_q, q_to_py, set_align, set_color, set_heading,
+    blank, find_all, image_link, image_target, insert_block, insert_page_break, insert_text, remove_image, remove_page_break, viewer_edit, locate_in_source, next_match, py_to_q, q_to_py, set_align, set_color, set_heading,
     set_size, toggle_wrap,
 )
 from mdeditor import autosave, changelog, fileassoc, hwp2md, icons, office2md, pdf2md, shortcut, single, symbols, update
@@ -122,6 +124,17 @@ body.a4-on pre { white-space: pre-wrap; }
            pointer-events: none; user-select: none; z-index: 5; }
 .a4-line span { position: absolute; right: 4px; top: -18px; font-size: 11px; line-height: 16px; color: #cf222e;
                 background: #fff; padding: 0 4px; }
+/* 고칠 수 있는 문서: 빨간 쪽 선을 위로 끌어 놓으면 그 문단 앞에 쪽 나눔, 파란 쪽 나눔 선은 두 번 눌러 지움 */
+.a4-line.grab { pointer-events: auto; cursor: ns-resize; }
+.a4-line.grab::before { content: ''; position: absolute; left: 0; right: 0; top: -6px; height: 12px; }
+.a4-line.dragging { border-top-color: #0969da; }
+.a4-line.dragging span { color: #0969da; }
+.a4-line.a4-break { border-top: 2px solid #0969da; }
+.a4-line.a4-break span { color: #0969da; }
+.a4-line.a4-break.grab { cursor: pointer; }
+#content .break-target { box-shadow: 0 -3px 0 #0969da; }
+body.a4-on .page-break { border: 0; margin: 0; }
+body.a4-on .page-break::after { display: none; }
 #slides { display: none; position: fixed; inset: 0; z-index: 1000; background: #111; color: #e6edf3;
           flex-direction: column; user-select: none; }
 body.slides-on #slides { display: flex; }
@@ -172,22 +185,77 @@ async function renderMermaid() {
 // A4 쪽 선: 인쇄는 쪽마다 A4 높이 − 위아래 여백(297 − 30 = 267mm)씩 담는다. 인쇄처럼 맨 위에 파일 이름 줄도 넣는다.
 // 그림·표 줄은 쪽 사이에서 잘리지 않고 다음 쪽으로 넘어가므로 실제 쪽 나눔은 선보다 조금 앞설 수 있다.
 const PAGE_H = 267 * 96 / 25.4;  // mm → CSS px
-let guideOn = false, guideTitle = '', guideH = -1;
-function setGuide(on, title) {
-  guideOn = on; guideTitle = title || ''; document.body.classList.toggle('a4-on', on); guideH = -1; drawGuide();
+// 쪽 나눔(.page-break)이 있으면 그 뒤 글은 다음 쪽에서 시작하고, 거기서부터 다시 267mm씩 센다.
+let guideOn = false, guideTitle = '', guideH = -1, guideGrab = false;
+function setGuide(on, title, grab) {
+  guideOn = on; guideTitle = title || ''; guideGrab = !!grab;
+  document.body.classList.toggle('a4-on', on); guideH = -1; drawGuide();
 }
 function drawGuide() {
   const c = document.getElementById('content');
   c.querySelectorAll(':scope > .a4-line, :scope > .a4-title').forEach(e => e.remove());
+  c.querySelectorAll(':scope > .page-break').forEach(e => { e.style.height = ''; });
   if (!guideOn) return;
   const t = document.createElement('div'); t.className = 'file-title a4-title'; t.textContent = guideTitle; c.prepend(t);
-  const h = c.scrollHeight;
-  for (let k = 1; k * PAGE_H < h; k++) {
-    const ln = document.createElement('div'); ln.className = 'a4-line'; ln.style.top = (k * PAGE_H) + 'px';
-    ln.innerHTML = `<span>${k}쪽 끝 · ${k + 1}쪽 시작</span>`; c.appendChild(ln);
+  // 쪽 나눔 뒤 남는 자리는 빈 여백으로 채워, 다음 글이 인쇄처럼 다음 쪽 첫머리에 보이게 한다
+  const breaks = Array.from(c.querySelectorAll(':scope > .page-break'));
+  breaks.forEach(e => { e.style.height = '0px'; });
+  const add = (y, k, cls, tip) => {
+    const ln = document.createElement('div'); ln.className = 'a4-line' + cls + (guideGrab ? ' grab' : ''); ln.style.top = y + 'px';
+    ln.innerHTML = `<span>${k}쪽 끝${cls ? '(쪽 나눔)' : ''} · ${k + 1}쪽 시작</span>`;
+    if (guideGrab) ln.title = tip;
+    c.appendChild(ln); return ln;
+  };
+  let y = 0, b = 0;
+  for (let k = 1; ; k++) {
+    while (b < breaks.length && breaks[b].offsetTop <= y + 1) b++;  // 쪽 첫머리의 쪽 나눔은 빈 쪽을 만들지 않는다
+    if (b < breaks.length && breaks[b].offsetTop <= y + PAGE_H) {
+      const br = breaks[b++];
+      br.style.height = (y + PAGE_H - br.offsetTop) + 'px';
+      const ln = add(y + PAGE_H, k, ' a4-break', '쪽 나눔 — 두 번 누르면 지웁니다(되돌리기 Ctrl+Z)');
+      ln.ondblclick = e => { e.preventDefault(); if (guideGrab) console.log('__mdunbreak__ ' + br.dataset.line); };
+      y += PAGE_H;
+    } else if (y + PAGE_H < c.scrollHeight) {
+      const ln = add(y + PAGE_H, k, '', '위로 끌어 문단 앞에 놓으면 그 문단부터 다음 쪽에서 시작합니다(남는 자리는 여백)');
+      ln.dataset.start = y;
+      ln.onmousedown = e => startBreakDrag(e, ln);
+      y += PAGE_H;
+    } else break;
   }
-  guideH = h;
+  guideH = c.scrollHeight;
 }
+// 빨간 쪽 선 끌기: 그 쪽 안의 문단 첫머리에 붙어 움직이고, 놓으면 그 문단 앞에 쪽 나눔을 넣는다(원본에 반영)
+let breakDrag = null;
+function startBreakDrag(e, ln) {
+  if (!guideGrab || e.button !== 0) return;
+  e.preventDefault();
+  breakDrag = { ln, start: +ln.dataset.start, end: parseFloat(ln.style.top), target: null };
+  ln.classList.add('dragging');
+}
+document.addEventListener('mousemove', e => {
+  if (!breakDrag) return;
+  const d = breakDrag, c = document.getElementById('content');
+  if (e.clientY < 30) window.scrollBy(0, -20); else if (e.clientY > window.innerHeight - 30) window.scrollBy(0, 20);
+  const y = e.clientY - c.getBoundingClientRect().top;
+  let best = null, bd = Infinity;
+  if (y < d.end) for (const el of c.children) {
+    if (!el.dataset || el.dataset.line === undefined || el.classList.contains('page-break')) continue;
+    if (el.offsetTop <= d.start + 1 || el.offsetTop >= d.end) continue;
+    const dist = Math.abs(el.offsetTop - y);
+    if (dist < bd) { bd = dist; best = el; }
+  }
+  if (d.target) d.target.classList.remove('break-target');
+  d.target = best;
+  if (best) best.classList.add('break-target');
+  d.ln.style.top = (best ? best.offsetTop : d.end) + 'px';
+});
+document.addEventListener('mouseup', () => {
+  if (!breakDrag) return;
+  const d = breakDrag; breakDrag = null;
+  d.ln.classList.remove('dragging');
+  if (d.target) { d.target.classList.remove('break-target'); console.log('__mdbreak__ ' + d.target.dataset.line); }
+  else d.ln.style.top = d.end + 'px';  // 놓을 문단이 없으면 제자리
+});
 new ResizeObserver(() => {  // 그림이 늦게 뜨거나 창 크기가 바뀌면 다시 그린다
   if (guideOn && document.getElementById('content').scrollHeight !== guideH) drawGuide();
 }).observe(document.getElementById('content'));
@@ -338,7 +406,7 @@ const C = () => document.getElementById('content');
 function applyEditable() {
   const c = C();
   c.contentEditable = editOn ? 'true' : 'false';
-  c.querySelectorAll('pre.mermaid, .a4-line, .a4-title').forEach(e => e.contentEditable = 'false');
+  c.querySelectorAll('pre.mermaid, .page-break, .a4-line, .a4-title').forEach(e => e.contentEditable = 'false');
   document.body.classList.toggle('edit-on', editOn);
 }
 // 뷰어에서 Ctrl+Z / Ctrl+Y(Ctrl+Shift+Z): 브라우저 자체 되돌리기 대신 원본의 되돌리기를 쓴다(원본·뷰어 이력이 하나)
@@ -429,6 +497,7 @@ function tableMd(t) {
   const line = r => '| ' + r.join(' | ') + ' |';
   return [line(rows[0]), line(sep), ...rows.slice(1).map(line)].join('\n');
 }
+const PAGE_BREAK_MD = '<div style="page-break-after: always"></div>';  // fmt.PAGE_BREAK와 같게
 function blockMd(el) {
   const t = el.tagName.toLowerCase();
   if (/^h[1-6]$/.test(t)) { const x = inl(el).trim(); return x ? '#'.repeat(+t[1]) + ' ' + x : ''; }
@@ -442,6 +511,7 @@ function blockMd(el) {
   }
   if (t === 'table') return tableMd(el);
   if (t === 'hr') return '---';
+  if (el.classList.contains('page-break')) return PAGE_BREAK_MD;
   if (t === 'div' && el.getAttribute('align')) return '<div align="' + el.getAttribute('align') + '">\n\n' + blocksMd(Array.from(el.children)) + '\n\n</div>';
   if (t === 'div' || t === 'span' || t === 'br') return inl(el).trim();  // 줄을 바꾸면 크롬이 만드는 요소
   return el.outerHTML;
@@ -649,6 +719,18 @@ def feature_request_url(version: str) -> str:
     return f"{REPO_URL}/issues/new?" + urlencode({"title": "[기능 요청] ", "body": body, "labels": "enhancement"})
 
 
+def paths_from_text(text: str) -> list[str]:
+    """붙여 넣은 글에서 파일·폴더 경로를 뽑는다. 한 줄에 하나, 앞뒤 따옴표·<>와 file:/// 주소를 받는다."""
+    out = []
+    for line in text.splitlines():
+        p = line.strip().strip("\"'").strip("<>").strip()
+        if p.lower().startswith("file:"):
+            p = QUrl(p).toLocalFile()
+        if p:
+            out.append(p)
+    return out
+
+
 def add_root(roots: list[Path], folder: Path) -> list[Path]:
     """폴더 올리기로 생긴 트리 뿌리 목록. 이미 올린 폴더 안이면 그대로, 새 폴더가 올린 폴더들을 품으면 하나로 합친다."""
     if any(folder.is_relative_to(r) for r in roots):
@@ -849,6 +931,7 @@ class FileList(QTreeWidget):
     파일·폴더를 끌어다 놓을 수 있다. 폴더를 체크하면 그 안의 파일이 모두 체크된다."""
 
     filesDropped = Signal(list)
+    pasted = Signal()  # Ctrl+V: 복사한 파일·경로를 연다
 
     def __init__(self) -> None:
         super().__init__()
@@ -859,6 +942,7 @@ class FileList(QTreeWidget):
         self.setDragDropMode(QTreeWidget.DragDropMode.DropOnly)
         self.setToolTip(
             "파일·폴더를 여기로 끌어다 놓으면 올라갑니다(폴더는 하위 폴더까지 트리로).\n"
+            "복사한 파일이나 경로는 여기서 Ctrl+V로 붙여 넣으면 열립니다.\n"
             "체크한 파일은 한꺼번에 인쇄됩니다. 폴더를 체크하면 안의 파일이 모두 체크됩니다."
         )
 
@@ -874,6 +958,12 @@ class FileList(QTreeWidget):
 
         walk(self.invisibleRootItem())
         return out
+
+    def keyPressEvent(self, e) -> None:  # noqa: N802
+        if e.matches(QKeySequence.StandardKey.Paste):
+            self.pasted.emit()
+        else:
+            super().keyPressEvent(e)
 
     def dragEnterEvent(self, e) -> None:  # noqa: N802
         if e.mimeData().hasUrls():
@@ -919,6 +1009,7 @@ class PreviewPage(QWebEnginePage):
     editLost = Signal()  # 고친 자리를 잃음(앞뒤 블록이 함께 지워짐) → 원본에서 다시 그린다
     history = Signal(str)  # 뷰어에서 Ctrl+Z / Ctrl+Y → 'undo' | 'redo'
     recycleReady = Signal(float)  # 새로 만들 준비 끝(뷰어 수정을 다 보냄): 그때의 스크롤 위치(px)
+    pageBreak = Signal(int, bool)  # A4 쪽 선: (원본 줄 번호, True=그 줄 앞에 쪽 나눔 넣기 / False=그 줄의 쪽 나눔 빼기)
 
     def javaScriptConsoleMessage(self, level, message: str, line: int, source: str) -> None:  # noqa: N802
         if message.startswith("__mdscroll__ "):
@@ -939,6 +1030,9 @@ class PreviewPage(QWebEnginePage):
             self.yChanged.emit(float(message.split()[1]))
         elif message == "__mdesc__":
             self.escPressed.emit()
+        elif message.startswith(("__mdbreak__ ", "__mdunbreak__ ")):
+            kind, line = message.split()
+            self.pageBreak.emit(int(line), kind == "__mdbreak__")
 
     def acceptNavigationRequest(self, url: QUrl, nav_type, is_main_frame: bool) -> bool:  # noqa: N802
         if nav_type != QWebEnginePage.NavigationType.NavigationTypeLinkClicked:
@@ -1036,7 +1130,8 @@ class MainWindow(QMainWindow):
         self.a4_action = QAction("A4 쪽 선", self, checkable=True)
         self.a4_action.setToolTip(
             "뷰어를 A4 인쇄 폭(여백 15mm)으로 맞추고 쪽이 끝나는 곳에 빨간 점선을 그립니다\n"
-            "그림·표 줄은 쪽 사이에서 잘리지 않고 다음 쪽으로 넘어가므로 실제 쪽 나눔은 선보다 조금 앞설 수 있습니다"
+            "그림·표 줄은 쪽 사이에서 잘리지 않고 다음 쪽으로 넘어가므로 실제 쪽 나눔은 선보다 조금 앞설 수 있습니다\n"
+            "빨간 선을 위로 끌어 문단 앞에 놓으면 그 문단부터 다음 쪽에서 시작합니다(쪽 나눔, 파란 선은 두 번 눌러 지움)"
         )
         self.a4_action.setChecked(self.settings.value("a4Guide", False, type=bool))
         self.a4_action.toggled.connect(self._on_a4_toggled)
@@ -1120,6 +1215,7 @@ class MainWindow(QMainWindow):
         self.files.itemExpanded.connect(lambda it: self._on_folder_toggled(it, True))
         self.files.itemCollapsed.connect(lambda it: self._on_folder_toggled(it, False))
         self.files.filesDropped.connect(self.open_paths)
+        self.files.pasted.connect(self.paste_paths)
         self.files.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.files.customContextMenuRequested.connect(self._files_menu)
         self.editor.textChanged.connect(self._on_text_changed)
@@ -1152,6 +1248,8 @@ class MainWindow(QMainWindow):
         a_new = act(f, "새 파일", self.new_file, QKeySequence.StandardKey.New)
         a_open = act(f, "파일 올리기(여러 개)...", self.open_files_dialog, QKeySequence.StandardKey.Open)
         act(f, "폴더 올리기...", self.open_folder_dialog, "Ctrl+Shift+O")
+        a_path = act(f, "경로로 열기...", self.open_path_dialog, "Ctrl+L")
+        a_path.setToolTip("파일·폴더 경로(복사한 링크)를 붙여 넣어 엽니다 — 폴더면 안의 파일을 모두 올립니다 (Ctrl+L)")
         self.reload_action = act(f, "새로 불러오기", self.reload_current, "F5")
         self.reload_action.setToolTip("다른 프로그램에서 바뀐 파일(목록에 ↻)을 파일에서 다시 읽습니다 (F5)")
         self.reload_action.setEnabled(False)
@@ -1805,6 +1903,8 @@ class MainWindow(QMainWindow):
         menu.addAction("모든 폴더 펼치기", lambda: self.expand_folders(True, root))
         menu.addAction("모든 폴더 접기", lambda: self.expand_folders(False, root))
         doc = item.data(0, Qt.ItemDataRole.UserRole) if item is not None and not self._is_folder(item) else None
+        menu.addSeparator()
+        menu.addAction("복사한 파일·경로 열기 (Ctrl+V)", self.paste_paths)
         if doc is not None and doc.path is not None:
             menu.addSeparator()
             menu.addAction("이 파일 삭제(휴지통으로)...", lambda: self.delete_files([doc]))
@@ -1949,6 +2049,35 @@ class MainWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, "폴더 올리기", self._last_dir())
         if folder:
             self.open_paths([folder])
+
+    def open_path_dialog(self) -> None:
+        """경로로 열기: 복사해 둔 경로가 있으면 미리 채운다. 한 줄에 하나, 파일·폴더 모두."""
+        guess = "\n".join(p for p in paths_from_text(QGuiApplication.clipboard().text()) if Path(p).exists())
+        text, ok = QInputDialog.getMultiLineText(
+            self, "경로로 열기", "열 파일·폴더 경로 (한 줄에 하나 — 복사한 경로를 붙여 넣으세요):", guess
+        )
+        if ok:
+            self.open_typed_paths(text)
+
+    def paste_paths(self) -> None:
+        """파일 목록에서 Ctrl+V: 탐색기에서 복사한 파일·폴더, 또는 복사한 경로 글을 연다."""
+        mime = QGuiApplication.clipboard().mimeData()
+        files = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()] if mime.hasUrls() else []
+        if files:
+            self.open_paths(files)
+        elif paths_from_text(mime.text()):
+            self.open_typed_paths(mime.text())
+        else:
+            self.statusBar().showMessage("붙여 넣을 파일·경로가 없습니다 — 파일이나 경로를 먼저 복사하세요.", 5000)
+
+    def open_typed_paths(self, text: str) -> None:
+        paths = paths_from_text(text)
+        found = [p for p in paths if Path(p).exists()]
+        if found:
+            self.open_paths(found)
+        missing = [p for p in paths if p not in found]
+        if missing:
+            QMessageBox.warning(self, "경로로 열기", "다음 경로를 찾지 못했습니다.\n" + "\n".join(f"  • {p}" for p in missing))
 
     def open_paths(self, paths: list[str]) -> None:
         files: list[Path] = []
@@ -2429,6 +2558,7 @@ class MainWindow(QMainWindow):
         p.history.connect(self._do_history)
         p.escPressed.connect(lambda: self.fullscreen_action.setChecked(False))
         p.recycleReady.connect(self._on_recycle_ready)
+        p.pageBreak.connect(self._on_page_break)
 
     def _load_preview_shell(self) -> None:
         self.preview.setHtml(
@@ -2595,12 +2725,13 @@ class MainWindow(QMainWindow):
         lines = self.current.qdoc.blockCount()
         changed = json.dumps(self.current.changed_lines)
         guide = "true" if self.a4_action.isChecked() and not self.current.is_text else "false"
+        grab = "true" if self.current.kind == "md" and not self.current.view_only else "false"  # 쪽 선을 끌어 쪽 나눔
         # 다른 문서로 옮겨 왔으면 그 문서에서 읽던 위치로(처음 여는 문서는 맨 위), 같은 문서를 다시 그릴 때는 그대로
         y = "null" if self._shown_doc is self.current else json.dumps(self.current.view_y)
         editable = "true" if self._viewer_editable() else "false"
         self._shown_doc = self.current
         self.preview_page.runJavaScript(
-            f"setGuide({guide}, {json.dumps(self.current.name)}); editOn = {editable}; "
+            f"setGuide({guide}, {json.dumps(self.current.name)}, {grab}); editOn = {editable}; "
             f"setContent({json.dumps(body)}, {lines}, {changed}, {y});"
         )
         if len(body) > 100_000:  # 버린 본문을 바로 치운다(안 하면 수 GB까지 쌓임). 문서 스크립트가 닿지 않는 세계에서
@@ -2850,6 +2981,22 @@ class MainWindow(QMainWindow):
             else:
                 QMessageBox.warning(self, "그림 삭제", f"그림 파일을 지우지 못했습니다(다른 프로그램이 쓰는 중일 수 있음).\n{img_file}")
         self.statusBar().showMessage(msg, 6000)
+
+    def _on_page_break(self, line: int, add: bool) -> None:
+        """A4 쪽 선에서: 끌어 놓은 문단 앞에 쪽 나눔을 넣거나, 두 번 누른 쪽 나눔을 뺀다(Ctrl+Z로 되돌림)."""
+        doc = self.current
+        if doc is None or doc.view_only or doc.kind != "md":
+            return
+        text = doc.qdoc.toPlainText()
+        new = insert_page_break(text, line) if add else remove_page_break(text, line)
+        if new is None:
+            self.statusBar().showMessage("원본에서 그 쪽 나눔을 찾지 못했습니다 — 원본 창에서 지워 주세요.", 6000)
+            return
+        self._set_text_minimal(doc, new)
+        self.statusBar().showMessage(
+            "쪽 나눔을 넣었습니다 — 그 문단부터 다음 쪽에서 인쇄됩니다(되돌리기 Ctrl+Z)." if add else "쪽 나눔을 뺐습니다(되돌리기 Ctrl+Z).",
+            6000,
+        )
 
     def _on_preview_y(self, y: float) -> None:
         """뷰어 스크롤 위치를 지금 문서에 적어 둔다(다른 문서를 보다 돌아오면 여기로)."""

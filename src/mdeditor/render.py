@@ -18,6 +18,8 @@ from pygments.formatters import HtmlFormatter
 from pygments.lexers import get_lexer_by_name
 from pygments.util import ClassNotFound
 
+from mdeditor.fmt import PAGE_BREAK_RE
+
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 _DRIVE = re.compile(r"^[a-zA-Z]:[\\/]")  # Windows 드라이브 경로
 MERMAID_JS = Path(__file__).with_name("vendor") / "mermaid.tiny.js"
@@ -86,6 +88,8 @@ def render_body(text: str, base_dir: Path | None = None) -> str:
             tok.tag = ""
             tok.nesting = 0
             tok.content = f'<pre class="mermaid"{line_attr}>{html.escape(tok.content)}</pre>\n'
+        if tok.type == "html_block" and PAGE_BREAK_RE.match(tok.content):  # 쪽 나눔: 줄 번호를 달아 A4 쪽 선이 쓴다
+            tok.content = f'<div class="page-break" data-line="{tok.map[0]}"></div>\n'
         for child in tok.children or []:
             # 원래 경로는 data-md-*에 남긴다(뷰어에서 고친 글을 마크다운으로 되돌릴 때 상대 경로를 지키려고)
             if child.type == "image":
@@ -124,6 +128,10 @@ li.task-list-item { list-style: none; }
 li.task-list-item input { margin: 0 .4em 0 -1.3em; }
 .file-title { font-size: 12px; color: #59636e; border-bottom: 1px solid #d8dee4; margin-bottom: 1em; }
 .doc + .doc { break-before: page; page-break-before: always; }
+.page-break { break-after: page; page-break-after: always; height: 0; }
+@media screen { .page-break { border-top: 2px dashed #8c959f; margin: 1.5em 0; position: relative; }
+                .page-break::after { content: "쪽 나눔"; position: absolute; right: 0; top: -9px; font-size: 11px;
+                                     line-height: 16px; color: #59636e; background: #fff; padding: 0 4px; } }
 @media print { body { padding: 0; } pre { white-space: pre-wrap; } pre.mermaid { break-inside: avoid; }
                a { color: inherit; } }
 """ + HtmlFormatter(style="default").get_style_defs("pre code")

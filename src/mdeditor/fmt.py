@@ -326,3 +326,31 @@ def insert_block(text: str, s: int, e: int, new: str) -> Edit:
     block = lead + new + trail
     end = s + len(lead) + len(new)
     return s, e, block, end, end
+
+
+# 쪽 나눔: 인쇄·PDF에서 이 줄 뒤부터 새 쪽. 다른 마크다운 도구(Typora·VS Code 등)도 같은 표기를 알아듣는다.
+PAGE_BREAK = '<div style="page-break-after: always"></div>'
+PAGE_BREAK_RE = re.compile(
+    r'^\s*<div\s+style="\s*(?:page-break-after\s*:\s*always|break-after\s*:\s*page)\s*;?\s*"\s*>\s*</div>\s*$', re.I
+)
+
+
+def insert_page_break(text: str, line: int) -> str:
+    """line(0부터) 줄 앞에 쪽 나눔을 넣는다 — 그 줄부터 다음 쪽에서 시작. 앞뒤는 빈 줄로 띄운다."""
+    lines = text.split("\n")
+    line = max(0, min(line, len(lines)))
+    new = [PAGE_BREAK, ""]
+    if line > 0 and lines[line - 1].strip():
+        new.insert(0, "")
+    return "\n".join(lines[:line] + new + lines[line:])
+
+
+def remove_page_break(text: str, line: int) -> str | None:
+    """line 줄의 쪽 나눔을 뺀다(앞뒤 빈 줄이 겹치면 하나만 남김). 그 줄이 쪽 나눔이 아니면 None."""
+    lines = text.split("\n")
+    if not (0 <= line < len(lines)) or not PAGE_BREAK_RE.match(lines[line]):
+        return None
+    del lines[line]
+    if line < len(lines) and not lines[line].strip() and (line == 0 or not lines[line - 1].strip()):
+        del lines[line]
+    return "\n".join(lines)
