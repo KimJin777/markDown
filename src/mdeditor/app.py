@@ -76,7 +76,7 @@ from mdeditor.fmt import (
     blank, find_all, image_link, image_target, insert_block, insert_page_break, insert_text, remove_image, remove_page_break, viewer_edit, locate_in_source, next_match, py_to_q, q_to_py, set_align, set_color, set_heading,
     set_size, toggle_wrap,
 )
-from mdeditor import autosave, changelog, fileassoc, hwp2md, icons, office2md, pdf2md, shortcut, single, symbols, update
+from mdeditor import autosave, changelog, fileassoc, hwp2md, icons, office2md, pageimg, pdf2md, shortcut, single, symbols, update
 from mdeditor.render import IMAGE_SUFFIXES, kind_of, page, print_document, render_any, render_image
 
 MD_SUFFIXES = {".md", ".markdown", ".mdown", ".txt", ".json", ".yaml", ".yml", ".csv", ".tsv", ".pdf", ".hwp", ".hwpx"} | IMAGE_SUFFIXES | office2md.SUFFIXES
@@ -1293,6 +1293,7 @@ class MainWindow(QMainWindow):
         f.addSeparator()
         a_print = act(f, "체크한 파일 인쇄...", self.print_checked, QKeySequence.StandardKey.Print)
         a_pdf = act(f, "체크한 파일 PDF로 저장...", self.save_pdf, "Ctrl+Shift+P")
+        act(f, "쪽을 그림으로 저장...", self.save_images)
         self.pdf2md_action = act(f, "PDF·HWP·Office를 마크다운으로 바꾸기", self.convert_pdfs, "Ctrl+Shift+M")
         self.pdf2md_action.setToolTip(
             "체크한 PDF·HWP·워드·PPT·엑셀(없으면 지금 보는 파일)을 같은 폴더에 '이름.md'로 바꿔 목록에 올립니다 — 그림은 옆 '이름_images' 폴더로"
@@ -3387,6 +3388,69 @@ class MainWindow(QMainWindow):
             if r != QMessageBox.StandardButton.Yes:
                 return
         self.export_pdfs(jobs)
+
+    def save_images(self) -> None:
+        """지금 보는 문서의 고른 쪽을 쪽마다 PNG로 저장한다(#25). PDF는 그대로, 다른 문서는 PDF로 만든 뒤 바꾼다."""
+        d = self.current
+        if d is None or d.is_image:
+            QMessageBox.information(self, "쪽을 그림으로 저장", "문서나 PDF를 열고 해 주세요.")
+            return
+        if d.is_pdf:
+            self._save_page_images(d, d.path)
+            return
+        fd, tmp = tempfile.mkstemp(prefix="mdeditor-", suffix=".pdf")
+        os.close(fd)
+        layout = QPageLayout(
+            QPageSize(QPageSize.PageSizeId.A4),
+            QPageLayout.Orientation.Portrait,
+            QMarginsF(15, 15, 15, 15),
+            QPageLayout.Unit.Millimeter,
+        )
+        self.statusBar().showMessage(f"쪽을 나누는 중... {d.name}")
+
+        def loaded(view: QWebEngineView, ok: bool) -> None:
+            def finished(_path: str, success: bool) -> None:
+                self._done_offscreen(view)
+                if success:
+                    self._save_page_images(d, Path(tmp))
+                else:
+                    QMessageBox.warning(self, "쪽을 그림으로 저장", "쪽을 나누지 못했습니다.")
+                Path(tmp).unlink(missing_ok=True)
+
+            if not ok:
+                self._done_offscreen(view, "쪽을 나누지 못했습니다.")
+                Path(tmp).unlink(missing_ok=True)
+                return
+            view.page().pdfPrintingFinished.connect(finished)
+            view.page().printToPdf(tmp, layout)
+
+        self._load_offscreen([d], loaded)
+
+    def _save_page_images(self, d: Doc, pdf: Path) -> None:
+        title = "쪽을 그림으로 저장"
+        count = pageimg.page_count(pdf)
+        text, ok = QInputDialog.getText(self, title, f"그림으로 만들 쪽 (모두 {count}쪽)\n예: 1, 3-5 — 비우면 모든 쪽")
+        if not ok:
+            self.statusBar().clearMessage()
+            return
+        pages = pageimg.parse_pages(text, count)
+        if pages is None:
+            QMessageBox.warning(self, title, f"쪽 번호를 알아보지 못했습니다: {text}\n1부터 {count}까지, 예: 1, 3-5")
+            return
+        folder = d.path.parent if d.path else Path(self._last_dir())
+        stem = _BAD_CHARS.sub("_", d.path.stem if d.path else d.name).strip() or "문서"
+        outs = [folder / f"{stem}-{p}쪽.png" for p in pages]
+        exists = [o for o in outs if o.exists()]
+        if exists:
+            names = "\n".join(f"  • {o.name}" for o in exists[:10]) + ("\n  ..." if len(exists) > 10 else "")
+            if QMessageBox.question(self, title, f"같은 이름의 그림이 이미 있습니다.\n{names}\n\n덮어쓸까요?") != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            pageimg.save_pages(pdf, pages, outs)
+        except Exception as e:
+            QMessageBox.warning(self, title, f"그림을 저장하지 못했습니다.\n{e}")
+            return
+        self.statusBar().showMessage(f"그림 {len(outs)}장을 저장했습니다: {folder}", 10000)
 
     def export_pdfs(self, jobs: list[tuple[Doc, str]]) -> None:
         """문서마다 PDF 하나씩, 차례로 저장. 글자가 살아 있는 PDF라 검색·복사가 된다."""
