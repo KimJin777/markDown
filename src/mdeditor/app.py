@@ -926,6 +926,26 @@ class OfficePdfWorker(QThread):
             self.done.emit(self.src, self.out, str(e) or e.__class__.__name__)
 
 
+class AiWorker(QThread):
+    """AI로 다듬기(#12): Claude에 보내고 받는 일을 화면 밖에서 한다(몇 초~몇십 초)."""
+
+    done = Signal(object, object)  # (다듬은 글 또는 None, 오류 글 또는 None)
+
+    def __init__(self, key: str, text: str, ask: str, parent=None) -> None:
+        super().__init__(parent)
+        self.key, self.text, self.ask = key, text, ask
+
+    def run(self) -> None:
+        from mdeditor import ai  # anthropic은 무거워 쓸 때만 불러온다(프로그램 시작이 느려지지 않게)
+
+        try:
+            self.done.emit(ai.polish(self.key, self.text, self.ask), None)
+        except ai.AiError as e:
+            self.done.emit(None, str(e))
+        except Exception as e:  # noqa: BLE001 — 예상 못 한 오류도 창에 알린다
+            self.done.emit(None, str(e) or e.__class__.__name__)
+
+
 class FileList(QTreeWidget):
     """올린 파일 목록(트리). 폴더로 올리면 하위 폴더 모양 그대로 보인다. 체크한 파일을 한꺼번에 인쇄한다.
     파일·폴더를 끌어다 놓을 수 있다. 폴더를 체크하면 그 안의 파일이 모두 체크된다."""
@@ -1303,6 +1323,9 @@ class MainWindow(QMainWindow):
         e.addAction(self.image_action)
         e.addAction(self.symbol_action)
         e.addMenu(self.blank_menu)
+        e.addSeparator()
+        act(e, "AI로 다듬기...", self.ai_polish, "Ctrl+Shift+D")
+        act(e, "AI API 키 넣기...", self.ai_set_key)
 
         v = self.menuBar().addMenu("보기(&V)")
         v.addAction(self.viewer_edit_action)
@@ -2058,6 +2081,84 @@ class MainWindow(QMainWindow):
         )
         if ok:
             self.open_typed_paths(text)
+
+    # ---------- AI로 다듬기(#12) ----------
+    def ai_set_key(self) -> bool:
+        """사용자의 Claude API 키를 받아 이 PC 설정에 둔다. 빈 칸으로 확인하면 지운다."""
+        key, ok = QInputDialog.getText(
+            self,
+            "AI API 키 넣기",
+            "Claude API 키 (sk-ant-…)\n"
+            "platform.claude.com의 [API Keys]에서 만듭니다. 쓴 만큼 그 계정에 요금이 붙습니다.\n"
+            "키는 이 PC의 사용자 설정에만 저장됩니다. 빈 칸으로 확인하면 지웁니다.",
+            QLineEdit.EchoMode.Password,
+            str(self.settings.value("aiApiKey", "")),
+        )
+        if not ok:
+            return False
+        key = key.strip()
+        if key:
+            self.settings.setValue("aiApiKey", key)
+        else:
+            self.settings.remove("aiApiKey")
+        self.statusBar().showMessage("AI API 키를 저장했습니다." if key else "AI API 키를 지웠습니다.", 3000)
+        return bool(key)
+
+    def ai_polish(self) -> None:
+        """원본에서 고른 부분(없으면 문서 전체)을 AI가 다듬어 그 자리에 넣는다. Ctrl+Z 한 번으로 되돌린다."""
+        from mdeditor.ai import DEFAULT_ASK
+
+        d = self.current
+        if d is None or d.kind != "md" or d.view_only:
+            QMessageBox.information(self, "AI로 다듬기", "마크다운 문서를 열고 해 주세요.")
+            return
+        if getattr(self, "_ai_worker", None) is not None:
+            self.statusBar().showMessage("AI가 아직 다듬는 중입니다.", 3000)
+            return
+        if not self.settings.value("aiApiKey", "") and not self.ai_set_key():
+            return
+        cur = self.editor.textCursor()
+        start, end = (cur.selectionStart(), cur.selectionEnd()) if cur.hasSelection() else (0, d.qdoc.characterCount() - 1)
+        where = "고른 부분" if cur.hasSelection() else "문서 전체"
+        ask, ok = QInputDialog.getMultiLineText(
+            self, "AI로 다듬기", f"{where}를 어떻게 다듬을까요?", str(self.settings.value("aiAsk", DEFAULT_ASK))
+        )
+        if not ok or not ask.strip():
+            return
+        self.settings.setValue("aiAsk", ask)
+        cur.setPosition(start)
+        cur.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        text = cur.selection().toPlainText()
+        if not text.strip():
+            return
+        self._ai_job = (d, start, end, text)
+        self._ai_worker = AiWorker(str(self.settings.value("aiApiKey")), text, ask, self)
+        self._ai_worker.done.connect(self._ai_done)
+        self._ai_worker.start()
+        self.statusBar().showMessage(f"AI가 {where}를 다듬는 중입니다… (글이 길면 1분 넘게 걸립니다)")
+
+    def _ai_done(self, new: str | None, err: str | None) -> None:
+        d, start, end, text = self._ai_job
+        self._ai_worker = None
+        self.statusBar().clearMessage()
+        if err:
+            QMessageBox.warning(self, "AI로 다듬기", err)
+            return
+        if d not in self.docs:
+            return
+        cur = QTextCursor(d.qdoc)
+        cur.setPosition(start)
+        cur.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        if cur.selection().toPlainText() != text:
+            QMessageBox.warning(self, "AI로 다듬기", "기다리는 동안 글이 바뀌어 넣지 않았습니다. 다시 해 주세요.")
+            return
+        if text.endswith("\n") and not new.endswith("\n"):
+            new += "\n"
+        if new == text:
+            self.statusBar().showMessage("AI가 고칠 곳을 찾지 못했습니다.", 4000)
+            return
+        cur.insertText(new)
+        self.statusBar().showMessage("AI가 다듬은 글을 넣었습니다. 마음에 들지 않으면 Ctrl+Z로 되돌립니다.", 8000)
 
     def paste_paths(self) -> None:
         """파일 목록에서 Ctrl+V: 탐색기에서 복사한 파일·폴더, 또는 복사한 경로 글을 연다."""
