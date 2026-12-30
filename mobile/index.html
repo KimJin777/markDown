@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<!-- 이 화면에서 쓸 수 있는 것은 같은 자리의 파일뿐이다. 문서 속 스크립트와 바깥 주소 요청을 브라우저가 막는다. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#ffffff">
+<meta name="description" content="휴대폰에서 쓰는 마크다운 편집기">
+<title>mdEditor</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="app.css">
+<script src="vendor/markdown-it.min.js" defer></script>
+<script src="vendor/purify.min.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<div id="app">
+  <header>
+    <button id="docsBtn" type="button">문서</button>
+    <input id="name" type="text" placeholder="제목 없음" aria-label="문서 이름" autocomplete="off" enterkeyhint="done" readonly>
+    <div id="modes">
+      <button id="writeBtn" type="button" aria-pressed="true">쓰기</button><button id="viewBtn" type="button" aria-pressed="false">보기</button>
+    </div>
+    <button id="saveBtn" type="button">저장</button>
+  </header>
+  <p id="note"><span>글은 이 기기 밖으로 나가지 않습니다</span><span id="status" role="status"></span></p>
+  <main>
+    <textarea id="text" placeholder="여기에 쓰세요" aria-label="글 쓰는 곳" spellcheck="false" autocapitalize="off" readonly></textarea>
+    <article id="view" aria-label="보기"></article>
+  </main>
+  <div id="tools" role="toolbar" aria-label="서식">
+    <button type="button" data-do="heading" aria-label="제목" class="t-h">제목</button>
+    <button type="button" data-do="bold" aria-label="굵게" class="t-b">가</button>
+    <button type="button" data-do="italic" aria-label="기울임" class="t-i">가</button>
+    <button type="button" data-do="list" aria-label="목록"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01" stroke-width="3"/></svg></button>
+    <button type="button" data-do="check" aria-label="체크박스"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM8 12l3 3 5-6"/></svg></button>
+    <button type="button" data-do="link" aria-label="링크"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></svg></button>
+    <button type="button" data-do="table" aria-label="표"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 10h18M3 14.5h18M12 5v14"/></svg></button>
+    <button type="button" data-do="undo" aria-label="되돌리기" disabled><svg viewBox="0 0 24 24"><path d="M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10H9"/></svg></button>
+    <button type="button" data-do="redo" aria-label="다시 하기" disabled><svg viewBox="0 0 24 24"><path d="M16 5l4 4-4 4M20 9H10a5 5 0 0 0 0 10h5"/></svg></button>
+  </div>
+</div>
+
+<dialog id="docs" aria-label="문서">
+  <div class="row">
+    <button id="newBtn" type="button">새 글 쓰기</button>
+    <button id="openBtn" type="button">파일 열기</button>
+    <input id="file" type="file" hidden>
+  </div>
+  <h2>최근 문서</h2>
+  <ul id="list"></ul>
+  <button class="close" type="button">닫기</button>
+</dialog>
+
+<dialog id="save" aria-label="저장">
+  <button id="downBtn" type="button">파일로 저장</button>
+  <button id="shareBtn" type="button" hidden>공유하기</button>
+  <button id="printBtn" type="button">PDF로 저장 (인쇄)</button>
+  <button class="close" type="button">닫기</button>
+</dialog>
+</body>
+</html>

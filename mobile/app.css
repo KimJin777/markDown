@@ -1,0 +1,112 @@
+:root { color-scheme: light; --ink: #1f2429; --soft: #5b6670; --line: #dfe3e7; --blue: #0b5cad; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; color: var(--ink);
+  font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; min-height: 46px; cursor: pointer;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+button:active { background: #e8eef5; }
+button:disabled { color: #a9b1b8; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+
+/* --h와 --top은 자판이 올라왔을 때 실제로 보이는 자리(app.js) */
+#app { position: fixed; left: 0; right: 0; top: var(--top, 0px); height: var(--h, 100dvh); display: flex; flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+#app.keys { padding-bottom: 0; }
+
+header { display: flex; align-items: center; padding: 0 4px; }
+#docsBtn, #saveBtn { min-width: 48px; font-weight: 600; color: var(--blue); }
+#name { flex: 1; min-width: 0; height: 46px; padding: 0 6px; border: 0; background: none; font: inherit; font-weight: 600;
+  color: inherit; text-overflow: ellipsis; }
+#modes { display: flex; }
+#modes button { min-width: 46px; color: var(--soft); border-bottom: 2px solid transparent; }
+#modes button[aria-pressed=true] { color: var(--ink); font-weight: 700; border-color: var(--ink); }
+#note { display: flex; justify-content: space-between; gap: 8px; margin: 0; padding: 4px 12px; font-size: 12px; line-height: 16px;
+  color: var(--soft); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+#status.bad { color: #b3261e; font-weight: 700; }
+
+main { flex: 1; min-height: 0; display: flex; }
+#text, #view { flex: 1; width: 100%; min-width: 0; margin: 0; padding: 16px 18px 32px; font-size: 17px; line-height: 1.75; }
+#text { display: block; border: 0; border-radius: 0; outline: 0; resize: none; background: none; color: inherit; font-family: inherit; }
+#text::placeholder, #name::placeholder { color: #7b858e; opacity: 1; }
+#view { display: none; overflow: auto; overflow-wrap: anywhere; }
+#app.viewing #view { display: block; }
+#app.viewing #text, #app.viewing #tools { display: none; }
+
+#tools { display: flex; border-top: 1px solid var(--line); background: #f6f7f8; }
+#tools button { flex: 1; min-width: 0; height: 48px; display: flex; align-items: center; justify-content: center; }
+#tools svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.t-h { font-size: 14px; font-weight: 700; }
+.t-b { font-size: 18px; font-weight: 800; }
+.t-i { font-size: 18px; font-family: serif; font-style: italic; }
+
+/* 보기 */
+#view:empty::before { content: "아직 쓴 글이 없습니다"; color: #7b858e; }
+#view > :first-child { margin-top: 0; }
+#view h1, #view h2, #view h3, #view h4, #view h5, #view h6 { line-height: 1.4; margin: 1.5em 0 .5em; }
+#view h1 { font-size: 1.55em; }
+#view h2 { font-size: 1.3em; }
+#view h3 { font-size: 1.12em; }
+#view h4, #view h5, #view h6 { font-size: 1em; }
+#view p, #view ul, #view ol, #view pre, #view blockquote, #view table { margin: 0 0 .9em; }
+#view ul, #view ol { padding-left: 1.5em; }
+#view li > p { margin-bottom: .3em; }
+#view li > ul, #view li > ol { margin-bottom: 0; }
+#view li.task { list-style: none; }
+#view li.task input { width: 17px; height: 17px; margin: 0 .5em 0 -1.5em; vertical-align: -2px; opacity: 1; accent-color: var(--blue); }
+#view a { color: var(--blue); }
+#view img { max-width: 100%; height: auto; }
+#view blockquote { margin-left: 0; padding-left: 14px; border-left: 3px solid #c3cbd2; color: #46505a; }
+#view code { font-family: ui-monospace, Menlo, Consolas, "Noto Sans Mono", monospace; font-size: .88em; background: #f1f3f5; padding: .1em .3em; }
+#view pre { padding: 12px 14px; background: #f1f3f5; overflow-x: auto; line-height: 1.55; overflow-wrap: normal; }
+#view pre code { padding: 0; background: none; }
+#view table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .94em; overflow-wrap: normal; }
+#view th, #view td { border: 1px solid #c9d0d6; padding: 6px 10px; min-width: 3.5em; text-align: left; }
+#view [align=center] { text-align: center; }
+#view [align=right] { text-align: right; }
+#view th { background: #f1f3f5; }
+#view hr { border: 0; border-top: 1px solid #c3cbd2; margin: 1.6em 0; }
+
+/* 문서 목록·저장: 아래에서 올라오는 판 */
+dialog { width: 100%; max-width: 480px; max-height: 85%; margin: auto auto 0; border: 0; background: #fff; color: inherit; overflow: auto;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+dialog::backdrop { background: rgb(20 26 32 / .45); }
+dialog > button { display: block; width: 100%; min-height: 52px; border-bottom: 1px solid var(--line); text-align: left; }
+dialog > button.close { border: 0; color: var(--soft); text-align: center; }
+.row { display: flex; gap: 8px; }
+.row button { flex: 1; min-height: 50px; border: 1px solid var(--blue); color: var(--blue); font-weight: 600; }
+dialog h2 { margin: 18px 0 4px; font-size: 14px; color: var(--soft); }
+#list { list-style: none; margin: 0; padding: 0; }
+#list li { display: flex; border-bottom: 1px solid var(--line); }
+#list .open { flex: 1; min-width: 0; padding: 8px 0; text-align: left; }
+#list .open span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#list .open span + span { font-size: 13px; color: var(--soft); }
+#list .now span:first-child { font-weight: 700; }
+#list .del { min-width: 56px; color: #b3261e; }
+#list .none { padding: 14px 0; color: var(--soft); }
+
+/* 넓은 화면: 나란히 */
+@media screen and (min-width: 760px) {
+  #modes { display: none; }
+  #app #view { display: block; border-left: 1px solid var(--line); }
+  #app.viewing #text { display: block; }
+  #app.viewing #tools { display: flex; }
+  #tools { order: -1; border-top: 0; justify-content: center; }
+  header { order: -2; }
+  #tools button { flex: 0 0 56px; }
+  #text, #view { padding: 24px 32px 48px; }
+  dialog { margin: auto; }
+}
+
+@page { size: A4; margin: 18mm 16mm; }
+@media print {
+  html, body { height: auto; overflow: visible; }
+  header, #note, #tools, #text, dialog { display: none !important; }
+  #app, main { position: static; display: block; height: auto; padding: 0; }
+  #app #view { display: block; overflow: visible; padding: 0; border: 0; font-size: 11pt; line-height: 1.65; }
+  #view h1, #view h2, #view h3, #view h4 { break-after: avoid; }
+  #view tr, #view img { break-inside: avoid; }
+  #view table { display: table; width: auto; overflow-wrap: anywhere; }
+  #view pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }
+  #view pre, #view code, #view th { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
